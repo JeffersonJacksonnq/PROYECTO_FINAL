@@ -35,16 +35,10 @@ from src.billetera import (
     guardar_partida,
     borrar_slot,
 )
+from src.truco import MinijuegoTruco
 
-try:
-    from src.truco import MinijuegoTruco
-except ImportError:
-    from src.minijuego_truco import MinijuegoTruco
 
-try:
-    from src.carioca import iniciar_carioca
-except ImportError:
-    from src.minijuego_carioca import iniciar_carioca
+from src.carioca import iniciar_carioca
 
 # =====================================================================
 # CONFIGURACIÓN EASTER EGG BACKROOMS (1.0 = 100% | 0.01 = 1%)
