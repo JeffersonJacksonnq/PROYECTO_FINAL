@@ -1,5 +1,7 @@
 import sys
 import os
+import math
+import array
 import random
 import time
 from itertools import combinations
@@ -13,10 +15,32 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QThread, Signal, QRect, QTimer
 from PySide6.QtGui import QFont, QPainter, QColor, QPen, QBrush, QLinearGradient
 
+STARTING_BANKROLL = 5000
+SMALL_BLIND = 25
+BIG_BLIND = 50
+
+# Asegurar rutas de importación tanto si se ejecuta desde la raíz como desde src/
+_CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+_PARENT_DIR = os.path.dirname(_CURRENT_DIR)
+for _path in (_CURRENT_DIR, _PARENT_DIR):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
 try:
     from src.billetera import obtener_saldo, establecer_saldo
 except ImportError:
-    from billetera import obtener_saldo, establecer_saldo
+    try:
+        from billetera import obtener_saldo, establecer_saldo
+    except ImportError:
+        # Fallback autónomo si se ejecuta fuera del proyecto principal (ej. pruebas en Mac/PC)
+        _SALDO_FALLBACK = STARTING_BANKROLL
+
+        def obtener_saldo():
+            return _SALDO_FALLBACK
+
+        def establecer_saldo(nuevo_saldo):
+            global _SALDO_FALLBACK
+            _SALDO_FALLBACK = max(0, int(nuevo_saldo))
 
 # Detectar si estamos REALMENTE en una Raspberry Pi
 IS_RASPBERRY_PI = os.path.exists("/sys/firmware/devicetree/base/model")
@@ -29,14 +53,322 @@ if IS_RASPBERRY_PI:
 else:
     RPI_CONNECTED = False
 
-STARTING_BANKROLL = 5000
-SMALL_BLIND = 25
-BIG_BLIND = 50
+
+def _activar_app_macos():
+    """Registra el proceso Python como app gráfica en primer plano en macOS para recibir clics y taps."""
+    if sys.platform != "darwin":
+        return
+    try:
+        import ctypes
+        import ctypes.util
+        objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+
+        msg_send = ctypes.cast(
+            objc.objc_msgSend,
+            ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+        )
+        ns_app_cls = objc.objc_getClass(b"NSApplication")
+        shared_app_sel = objc.sel_registerName(b"sharedApplication")
+        ns_app = msg_send(ns_app_cls, shared_app_sel)
+
+        if ns_app:
+            set_policy = ctypes.cast(
+                objc.objc_msgSend,
+                ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long)
+            )
+            set_policy(ns_app, objc.sel_registerName(b"setActivationPolicy:"), 0)
+
+            activate = ctypes.cast(
+                objc.objc_msgSend,
+                ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool)
+            )
+            activate(ns_app, objc.sel_registerName(b"activateIgnoringOtherApps:"), True)
+    except Exception:
+        pass
 
 
 # =====================================================================
-# 1. COMPONENTES GRÁFICOS DE CASINO (Cartas, Fichas Clickeables y Pilas)
+# MOTOR DE EFECTOS DE SONIDO DE CASINO (Idéntico al de Carioca)
 # =====================================================================
+class SonidosCasino:
+    """Usa el mismo banco sintetizado de efectos de casino (barajado, cartas, fichas, clics y fanfarrias)."""
+    def __init__(self):
+        self.habilitado = False
+        self.sonidos = {}
+        try:
+            import pygame
+            self._pygame = pygame
+            if not pygame.mixer.get_init():
+                pygame.mixer.init(frequency=44100, size=-16, channels=1, buffer=512)
+            self.habilitado = True
+            self._generar_banco_sonidos()
+        except Exception:
+            self.habilitado = False
+
+    def _crear_sound(self, muestras):
+        buf = array.array("h", [max(-32767, min(32767, int(m))) for m in muestras])
+        return self._pygame.mixer.Sound(buffer=buf)
+
+    def _generar_banco_sonidos(self):
+        sr = 44100
+
+        # 1. Deslizar / repartir carta
+        n_card = int(sr * 0.055)
+        m_card = []
+        prev = 0.0
+        for i in range(n_card):
+            t = i / sr
+            env = math.exp(-t * 68.0)
+            ruido = random.uniform(-1.0, 1.0)
+            hp = ruido - prev * 0.65
+            prev = ruido
+            snap = math.sin(2 * math.pi * 210 * t) * math.exp(-t * 140.0) * 0.6
+            m_card.append((hp * 0.75 + snap) * env * 15000)
+        self.sonidos["carta"] = self._crear_sound(m_card)
+
+        # 2. Riffle Shuffle
+        n_shuf = int(sr * 0.62)
+        m_shuf = [0.0] * n_shuf
+        tiempos_ticks = [0.03 + (k ** 1.15) * 0.022 for k in range(16)] + [0.50]
+        for idx_t, t0 in enumerate(tiempos_ticks):
+            inicio = int(t0 * sr)
+            dur = int(sr * (0.045 if idx_t == len(tiempos_ticks) - 1 else 0.024))
+            prev_r = 0.0
+            for j in range(dur):
+                if inicio + j >= n_shuf:
+                    break
+                lt = j / sr
+                env = math.exp(-lt * (85.0 if idx_t == len(tiempos_ticks) - 1 else 150.0))
+                r = random.uniform(-1.0, 1.0)
+                hp = r - prev_r * 0.6
+                prev_r = r
+                thump = math.sin(2 * math.pi * (145 if idx_t == len(tiempos_ticks) - 1 else 260) * lt) * 0.5
+                m_shuf[inicio + j] += (hp * 0.8 + thump) * env * 13500
+        self.sonidos["shuffle"] = self._crear_sound(m_shuf)
+
+        # 3. Choque de fichas de casino
+        n_chip = int(sr * 0.095)
+        m_chip = []
+        for i in range(n_chip):
+            t = i / sr
+            env1 = math.exp(-t * 95.0)
+            env2 = math.exp(-max(0.0, t - 0.032) * 110.0) if t >= 0.032 else 0.0
+            s1 = (
+                math.sin(2 * math.pi * 2380 * t) * 0.5
+                + math.sin(2 * math.pi * 3710 * t) * 0.35
+                + math.sin(2 * math.pi * 5180 * t) * 0.2
+            )
+            m_chip.append(s1 * (env1 + env2 * 0.65) * 14000)
+        self.sonidos["ficha"] = self._crear_sound(m_chip)
+
+        # 4. Clic de interfaz
+        n_clk = int(sr * 0.022)
+        m_clk = []
+        for i in range(n_clk):
+            t = i / sr
+            freq = 920 - t * 18000
+            env = math.exp(-t * 190.0)
+            m_clk.append(math.sin(2 * math.pi * max(220, freq) * t) * env * 11000)
+        self.sonidos["boton"] = self._crear_sound(m_clk)
+
+        # 5. Fanfarria de victoria
+        notas_win = [(523.25, 0.00), (659.25, 0.08), (783.99, 0.16), (1046.50, 0.24)]
+        n_win = int(sr * 0.58)
+        m_win = [0.0] * n_win
+        for freq, t0 in notas_win:
+            ini = int(t0 * sr)
+            dur = int(sr * 0.32)
+            for j in range(dur):
+                if ini + j >= n_win:
+                    break
+                lt = j / sr
+                env = math.exp(-lt * 8.5)
+                onda = math.sin(2 * math.pi * freq * lt) * 0.7 + math.sin(2 * math.pi * freq * 2 * lt) * 0.22
+                m_win[ini + j] += onda * env * 11000
+        self.sonidos["ganar"] = self._crear_sound(m_win)
+
+        # 6. Tono de fold / derrota
+        notas_lose = [(246.94, 0.00), (185.00, 0.14)]
+        n_lose = int(sr * 0.38)
+        m_lose = [0.0] * n_lose
+        for freq, t0 in notas_lose:
+            ini = int(t0 * sr)
+            dur = int(sr * 0.22)
+            for j in range(dur):
+                if ini + j >= n_lose:
+                    break
+                lt = j / sr
+                env = math.exp(-lt * 11.0)
+                onda = math.sin(2 * math.pi * freq * lt) * 0.8 + math.sin(2 * math.pi * freq * 0.5 * lt) * 0.3
+                m_lose[ini + j] += onda * env * 11000
+        self.sonidos["perder"] = self._crear_sound(m_lose)
+
+    def reproducir(self, nombre):
+        if self.habilitado and nombre in self.sonidos:
+            try:
+                self.sonidos[nombre].play()
+            except Exception:
+                pass
+
+
+# =====================================================================
+# 1. COMPONENTES GRÁFICOS DE CASINO (Cartas, Fichas Clickeables, Pilas y Shuffle)
+# =====================================================================
+class ShuffleOverlayWidget(QWidget):
+    """Capa transparente sobre la mesa que dibuja el barajado riffle y el reparto en cascada."""
+    finished = Signal()
+
+    def __init__(self, sonidos, parent=None):
+        super().__init__(parent)
+        self.sonidos = sonidos
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.active = False
+        self.start_time = 0.0
+        self.duration = 1.05
+        self._last_deal_tick = -1
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(16)
+        self.timer.timeout.connect(self._on_tick)
+        self.hide()
+
+    def start(self, duration=1.05):
+        self.duration = duration
+        self.start_time = time.monotonic()
+        self._last_deal_tick = -1
+        self.active = True
+        if self.parent() is not None:
+            self.setGeometry(self.parent().rect())
+        self.raise_()
+        self.show()
+        self.sonidos.reproducir("shuffle")
+        self.timer.start()
+
+    def stop(self):
+        self.timer.stop()
+        self.active = False
+        self.hide()
+
+    def _on_tick(self):
+        if not self.active:
+            return
+        elapsed = time.monotonic() - self.start_time
+        if elapsed >= self.duration:
+            self.stop()
+            self.finished.emit()
+            return
+        self.update()
+
+    def _draw_card_back(self, painter, w, h, highlight=False):
+        rect = QRect(-w // 2, -h // 2, w, h)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 125))
+        painter.drawRoundedRect(QRect(-w // 2 + 4, -h // 2 + 5, w, h), 8, 8)
+
+        painter.setBrush(QColor("#eb2f06"))
+        painter.setPen(QPen(QColor("#ffd32a" if highlight else "#ffffff"), 2))
+        painter.drawRoundedRect(rect, 8, 8)
+
+        inner = QRect(-w // 2 + 7, -h // 2 + 7, w - 14, h - 14)
+        grad = QLinearGradient(-w // 2, -h // 2, w // 2, h // 2)
+        grad.setColorAt(0, QColor("#b71540"))
+        grad.setColorAt(1, QColor("#0c2461"))
+        painter.setBrush(QBrush(grad))
+        painter.setPen(QPen(QColor("#ffd32a"), 1, Qt.PenStyle.DotLine))
+        painter.drawRoundedRect(inner, 5, 5)
+
+        painter.setPen(QColor("#ffd32a"))
+        painter.setFont(QFont("Arial", 16, QFont.Weight.Bold))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "♠")
+
+    def paintEvent(self, event):
+        if not self.active:
+            return
+
+        elapsed = time.monotonic() - self.start_time
+        progress = max(0.0, min(1.0, elapsed / max(0.01, self.duration)))
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        cx = self.width() / 2.0
+        cy = self.height() * 0.44
+
+        # Halo dorado sobre el paño
+        aura_alpha = int(60 + 35 * math.sin(progress * math.pi * 6))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 211, 42, aura_alpha))
+        painter.drawEllipse(int(cx - 190), int(cy - 95), 380, 190)
+
+        if progress < 0.65:
+            p_riffle = progress / 0.65
+            num_cards = 14
+            for i in range(num_cards):
+                side = -1 if i % 2 == 0 else 1
+                delay = i / num_cards
+                lt = max(0.0, min(1.0, (p_riffle - delay * 0.45) / 0.55))
+
+                sep_x = side * (105.0 * (1.0 - lt))
+                arc_y = -math.sin(lt * math.pi) * 46.0 - (i * 1.4)
+                angle = side * (18.0 * (1.0 - lt))
+
+                painter.save()
+                painter.translate(cx + sep_x, cy + arc_y)
+                painter.rotate(angle)
+                self._draw_card_back(painter, 68, 98, highlight=(i == num_cards - 1))
+                painter.restore()
+        else:
+            p_deal = (progress - 0.65) / 0.35
+            painter.save()
+            painter.translate(cx, cy)
+            self._draw_card_back(painter, 68, 98, highlight=True)
+            painter.restore()
+
+            targets = [
+                (self.width() * 0.24, self.height() * 0.72),
+                (self.width() * 0.14, self.height() * 0.20),
+                (self.width() * 0.38, self.height() * 0.20),
+                (self.width() * 0.62, self.height() * 0.20),
+                (self.width() * 0.86, self.height() * 0.20),
+            ]
+            total_flights = 10
+            tick = int(p_deal * total_flights)
+            if tick > self._last_deal_tick and tick < total_flights:
+                self._last_deal_tick = tick
+                self.sonidos.reproducir("carta")
+
+            for k in range(total_flights):
+                t_start = k / total_flights
+                if p_deal < t_start:
+                    continue
+                lt = min(1.0, (p_deal - t_start) * 3.4)
+                ease = 1.0 - (1.0 - lt) ** 3
+                tx, ty = targets[k % len(targets)]
+                px = cx + (tx - cx) * ease
+                py = cy + (ty - cy) * ease - math.sin(lt * math.pi) * 30.0
+                rot = (1.0 - ease) * 38.0 * (-1 if k % 2 else 1)
+
+                painter.save()
+                painter.translate(px, py)
+                painter.rotate(rot)
+                self._draw_card_back(painter, 54, 78, highlight=True)
+                painter.restore()
+
+        # Banner de estado de barajado
+        banner = QRect(int(cx - 150), int(cy + 62), 300, 30)
+        painter.setPen(QPen(QColor("#ffd32a"), 2))
+        painter.setBrush(QColor("#1e272e"))
+        painter.drawRoundedRect(banner, 8, 8)
+        painter.setPen(QColor("#ffd32a"))
+        painter.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        painter.drawText(banner, Qt.AlignmentFlag.AlignCenter, "BARAJANDO Y REPARTIENDO...")
+
+
 class PlayingCardWidget(QWidget):
     """Dibuja una carta de póker real con QPainter (soporta tamaño normal y compacto)"""
     def __init__(self, card_str="--", compact=False, parent=None):
@@ -123,6 +455,7 @@ class ChipButton(QPushButton):
         self.value = value
         self.base_color = QColor(color_hex)
         self.setFixedSize(60, 60)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(f"Clic para agregar +${value} a tu oferta")
 
@@ -137,7 +470,7 @@ class ChipButton(QPushButton):
         painter.drawEllipse(4, 5, 52, 52)
 
         chip_rect = QRect(3, 2 + offset, 52, 52)
-        painter.setBrush(self.base_color)
+        painter.setBrush(self.base_color if self.isEnabled() else self.base_color.darker(180))
         painter.setPen(QPen(QColor("#ffffff"), 2))
         painter.drawEllipse(chip_rect)
 
@@ -149,7 +482,7 @@ class ChipButton(QPushButton):
         painter.setBrush(self.base_color.darker(125))
         painter.drawEllipse(QRect(13, 12 + offset, 32, 32))
 
-        painter.setPen(QColor("#ffffff"))
+        painter.setPen(QColor("#ffffff") if self.isEnabled() else QColor("#95a5a6"))
         painter.setFont(QFont("Arial", 10, QFont.Weight.Bold))
         painter.drawText(chip_rect, Qt.AlignmentFlag.AlignCenter, f"${self.value}")
 
@@ -264,6 +597,7 @@ SUITS = ['♠', '♥', '♦', '♣']
 RANKS = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A']
 RANK_VALUES = {r: i for i, r in enumerate(RANKS, start=2)}
 
+
 class Card:
     def __init__(self, rank, suit):
         self.rank = rank
@@ -273,6 +607,7 @@ class Card:
     def __str__(self):
         return f"{self.rank}{self.suit}"
 
+
 class Deck:
     def __init__(self):
         self.cards = [Card(r, s) for s in SUITS for r in RANKS]
@@ -280,6 +615,7 @@ class Deck:
 
     def draw(self, n=1):
         return [self.cards.pop() for _ in range(n)]
+
 
 def _eval_5_cards(five_cards):
     values = sorted([c.value for c in five_cards], reverse=True)
@@ -322,6 +658,7 @@ def _eval_5_cards(five_cards):
         return (1, tie_breakers, "Pareja")
     return (0, tuple(values), "Carta Alta")
 
+
 def evaluate_hand(cards):
     if not cards:
         return (0, (0,), "Carta Alta")
@@ -351,58 +688,69 @@ class GPIOHardwareThread(QThread):
     distance_signal = Signal(float)
     encoder_step_signal = Signal(int)
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, parent=None):
+        super().__init__(parent)
         self.running = True
         self.sim_gesture = False
 
+    def _run_simulation_loop(self):
+        while self.running:
+            dist = random.uniform(15.0, 50.0)
+            if self.sim_gesture:
+                dist = 4.2
+                self.sim_gesture = False
+                self.hw_action_signal.emit("ALL_IN_SENSOR")
+            self.distance_signal.emit(round(dist, 1))
+            for _ in range(5):
+                if not self.running:
+                    return
+                time.sleep(0.1)
+
     def run(self):
         if RPI_CONNECTED:
-            btn_fold = Button(17, pull_up=True, bounce_time=0.15)
-            btn_call = Button(27, pull_up=True, bounce_time=0.15)
-            btn_raise = Button(22, pull_up=True, bounce_time=0.15)
+            btn_fold = btn_call = btn_raise = encoder = btn_encoder_sw = sensor = None
+            try:
+                btn_fold = Button(17, pull_up=True, bounce_time=0.15)
+                btn_call = Button(27, pull_up=True, bounce_time=0.15)
+                btn_raise = Button(22, pull_up=True, bounce_time=0.15)
 
-            btn_fold.when_pressed = lambda: self.hw_action_signal.emit("FOLD")
-            btn_call.when_pressed = lambda: self.hw_action_signal.emit("CALL")
-            btn_raise.when_pressed = lambda: self.hw_action_signal.emit("RAISE")
+                btn_fold.when_pressed = lambda: self.hw_action_signal.emit("FOLD")
+                btn_call.when_pressed = lambda: self.hw_action_signal.emit("CALL")
+                btn_raise.when_pressed = lambda: self.hw_action_signal.emit("RAISE")
 
-            encoder = RotaryEncoder(6, 13, max_steps=0)
-            btn_encoder_sw = Button(19, pull_up=True, bounce_time=0.15)
+                encoder = RotaryEncoder(6, 13, max_steps=0)
+                btn_encoder_sw = Button(19, pull_up=True, bounce_time=0.15)
 
-            encoder.when_rotated_clockwise = lambda: self.encoder_step_signal.emit(50)
-            encoder.when_rotated_counter_clockwise = lambda: self.encoder_step_signal.emit(-50)
-            btn_encoder_sw.when_pressed = lambda: self.hw_action_signal.emit("RAISE")
+                encoder.when_rotated_clockwise = lambda: self.encoder_step_signal.emit(50)
+                encoder.when_rotated_counter_clockwise = lambda: self.encoder_step_signal.emit(-50)
+                btn_encoder_sw.when_pressed = lambda: self.hw_action_signal.emit("RAISE")
 
-            sensor = DistanceSensor(echo=24, trigger=23, max_distance=1.0)
-            all_in_cooldown = False
+                sensor = DistanceSensor(echo=24, trigger=23, max_distance=1.0)
+                all_in_cooldown = False
 
-            while self.running:
-                dist_cm = round(sensor.distance * 100, 1)
-                self.distance_signal.emit(dist_cm)
+                while self.running:
+                    dist_cm = round(sensor.distance * 100, 1)
+                    self.distance_signal.emit(dist_cm)
 
-                if dist_cm < 5.0 and not all_in_cooldown:
-                    self.hw_action_signal.emit("ALL_IN_SENSOR")
-                    all_in_cooldown = True
-                elif dist_cm >= 10.0:
-                    all_in_cooldown = False
+                    if dist_cm < 5.0 and not all_in_cooldown:
+                        self.hw_action_signal.emit("ALL_IN_SENSOR")
+                        all_in_cooldown = True
+                    elif dist_cm >= 10.0:
+                        all_in_cooldown = False
 
-                time.sleep(0.15)
-
-            btn_fold.close()
-            btn_call.close()
-            btn_raise.close()
-            encoder.close()
-            btn_encoder_sw.close()
-            sensor.close()
+                    time.sleep(0.15)
+            except Exception as e:
+                print(f"[AVISO] Error inicializando pines GPIO ({e}). Cambiando a modo simulación.")
+                self._run_simulation_loop()
+            finally:
+                for dev in (btn_fold, btn_call, btn_raise, encoder, btn_encoder_sw, sensor):
+                    if dev is not None:
+                        try:
+                            dev.close()
+                        except Exception:
+                            pass
         else:
-            while self.running:
-                dist = random.uniform(15.0, 50.0)
-                if self.sim_gesture:
-                    dist = 4.2
-                    self.sim_gesture = False
-                    self.hw_action_signal.emit("ALL_IN_SENSOR")
-                self.distance_signal.emit(round(dist, 1))
-                time.sleep(0.5)
+            self._run_simulation_loop()
 
     def stop(self):
         self.running = False
@@ -413,8 +761,8 @@ class BotAIThread(QThread):
     progress_signal = Signal(int, int)
     decision_signal = Signal(int, str, int)
 
-    def __init__(self, bot_idx, style, to_call, pot, bot_chips, max_opp_chips, bot_cards, community_cards, raises_this_round):
-        super().__init__()
+    def __init__(self, bot_idx, style, to_call, pot, bot_chips, max_opp_chips, bot_cards, community_cards, raises_this_round, parent=None):
+        super().__init__(parent)
         self.bot_idx = bot_idx
         self.style = style
         self.to_call = to_call
@@ -497,8 +845,8 @@ class BotAIThread(QThread):
 class TelemetryThread(QThread):
     telemetry_signal = Signal(float, int)
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, parent=None):
+        super().__init__(parent)
         self.running = True
 
     def run(self):
@@ -507,11 +855,14 @@ class TelemetryThread(QThread):
             try:
                 with open("/sys/class/thermal/thermal_zone0/temp", "r") as f:
                     temp = int(f.read()) / 1000.0
-            except FileNotFoundError:
+            except OSError:
                 pass
             ping = random.randint(9, 24)
             self.telemetry_signal.emit(round(temp, 1), ping)
-            time.sleep(2.0)
+            for _ in range(20):
+                if not self.running:
+                    return
+                time.sleep(0.1)
 
     def stop(self):
         self.running = False
@@ -526,7 +877,7 @@ class HistoryWindow(QDialog):
         self.setWindowTitle("Historial de Manos y Telemetría SFTP/Logs")
         self.resize(650, 360)
         self.setStyleSheet("background-color: #1e272e; color: white;")
-        
+
         layout = QVBoxLayout(self)
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Mano #", "Ganador(es)", "Jugada Ganadora", "Bote Total ($)"])
@@ -582,6 +933,8 @@ class HardwareConfigWindow(QDialog):
         enc_sim_row = QHBoxLayout()
         btn_enc_minus = QPushButton("↺ Simular Encoder -50")
         btn_enc_plus = QPushButton("↻ Simular Encoder +50")
+        btn_enc_minus.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_enc_plus.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_enc_minus.clicked.connect(lambda: self.gpio_thread.encoder_step_signal.emit(-50))
         btn_enc_plus.clicked.connect(lambda: self.gpio_thread.encoder_step_signal.emit(50))
         enc_sim_row.addWidget(btn_enc_minus)
@@ -589,6 +942,7 @@ class HardwareConfigWindow(QDialog):
         layout.addLayout(enc_sim_row)
 
         btn_sim_sensor = QPushButton("🖐️ Simular Mano en Sensor Ultrasónico (< 5cm = ALL-IN)")
+        btn_sim_sensor.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_sim_sensor.setStyleSheet("background-color: #e84118; color: white; font-weight: bold; padding: 10px; border-radius: 6px;")
         btn_sim_sensor.clicked.connect(self.trigger_sim)
         layout.addWidget(btn_sim_sensor)
@@ -604,7 +958,13 @@ class HardwareConfigWindow(QDialog):
 class Ui_PokerMainWindow(object):
     def setupUi(self, MainWindow, saldo_inicial_jugador):
         MainWindow.setWindowTitle("RaspyPoker Casino Deluxe (Mesa de 5 Jugadores) - Taller TIC II UdeC")
-        MainWindow.resize(1180, 790)
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            MainWindow.resize(min(1180, avail.width()), min(790, avail.height()))
+        else:
+            MainWindow.resize(1180, 790)
+
         MainWindow.setStyleSheet("""
             QMainWindow {
                 background-color: #073b1a;
@@ -648,6 +1008,10 @@ class Ui_PokerMainWindow(object):
             }
             QPushButton:hover { background-color: #e84118; color: #ffffff; }
         """)
+        for b in (self.btn_history, self.btn_hw, self.btn_exit_casino):
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+
         top_bar.addWidget(self.btn_history)
         top_bar.addWidget(self.btn_hw)
         top_bar.addWidget(self.btn_exit_casino)
@@ -788,6 +1152,10 @@ class Ui_PokerMainWindow(object):
         self.btn_clear_chips = QPushButton("🧹 Limpiar ($50)")
         self.btn_all_in_chip = QPushButton("🚀 ALL-IN")
         self.btn_all_in_chip.setStyleSheet("background-color: #e84118; color: white; border: 2px solid white;")
+        self.btn_clear_chips.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_all_in_chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_clear_chips.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_all_in_chip.setCursor(Qt.CursorShape.PointingHandCursor)
         chip_tray_layout.addWidget(self.btn_clear_chips)
         chip_tray_layout.addWidget(self.btn_all_in_chip)
 
@@ -798,6 +1166,7 @@ class Ui_PokerMainWindow(object):
         self.slider_bet.setMinimum(25)
         self.slider_bet.setMaximum(max(25, saldo_inicial_jugador))
         self.slider_bet.setValue(min(50, max(25, saldo_inicial_jugador)))
+        self.slider_bet.setCursor(Qt.CursorShape.PointingHandCursor)
         chip_tray_layout.addWidget(self.lbl_raise_amount)
         chip_tray_layout.addWidget(self.slider_bet)
         controls_layout.addLayout(chip_tray_layout)
@@ -808,6 +1177,10 @@ class Ui_PokerMainWindow(object):
         self.btn_raise = QPushButton("🔥 Lanzar Fichas (Subir) [GPIO 22 / Encoder SW]")
         self.btn_new_hand = QPushButton("🔄 Repartir Nueva Mano")
         self.btn_new_hand.setStyleSheet("background-color: #05c46b; color: #1e272e; font-size: 14px;")
+
+        for b in (self.btn_fold, self.btn_call, self.btn_raise, self.btn_new_hand):
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
 
         btn_layout.addWidget(self.btn_fold)
         btn_layout.addWidget(self.btn_call)
@@ -838,8 +1211,15 @@ class PokerGameController(QMainWindow):
     def __init__(self):
         super().__init__()
         self.saldo_inicial = obtener_saldo()
+        self.sonidos = SonidosCasino()
         self.ui = Ui_PokerMainWindow()
         self.ui.setupUi(self, self.saldo_inicial)
+
+        # Capa de animación de barajado y reparto sobre la mesa
+        self.shuffle_overlay = ShuffleOverlayWidget(self.sonidos, self.ui.central_widget)
+        self.shuffle_overlay.finished.connect(self._on_shuffle_animation_finished)
+        self._pending_deal_state = None
+        self._last_slider_sound_ts = 0.0
 
         self.players = [
             PlayerState(0, "Jugador Local (Tú)", self.saldo_inicial, is_human=True),
@@ -858,8 +1238,8 @@ class PokerGameController(QMainWindow):
         self.hand_over = False
 
         # Hilos
-        self.gpio_thread = GPIOHardwareThread()
-        self.telemetry_thread = TelemetryThread()
+        self.gpio_thread = GPIOHardwareThread(self)
+        self.telemetry_thread = TelemetryThread(self)
         self.bot_thread = None
 
         # Ventanas Secundarias
@@ -867,8 +1247,8 @@ class PokerGameController(QMainWindow):
         self.hw_win = HardwareConfigWindow(self.gpio_thread, self)
 
         # Conexiones de botones
-        self.ui.btn_history.clicked.connect(self.history_win.show)
-        self.ui.btn_hw.clicked.connect(self.hw_win.show)
+        self.ui.btn_history.clicked.connect(self._open_history)
+        self.ui.btn_hw.clicked.connect(self._open_hw)
         self.ui.btn_exit_casino.clicked.connect(self.return_to_casino)
         self.ui.slider_bet.valueChanged.connect(self.update_slider_label)
         self.ui.btn_fold.clicked.connect(self.player_fold)
@@ -878,8 +1258,8 @@ class PokerGameController(QMainWindow):
 
         for c_btn in self.ui.chip_buttons:
             c_btn.clicked.connect(lambda checked=False, v=c_btn.value: self.add_chip_to_bet(v))
-        self.ui.btn_clear_chips.clicked.connect(lambda: self.ui.slider_bet.setValue(min(BIG_BLIND, max(10, self.max_raise_available()))))
-        self.ui.btn_all_in_chip.clicked.connect(lambda: self.ui.slider_bet.setValue(max(10, self.max_raise_available())))
+        self.ui.btn_clear_chips.clicked.connect(self._clear_bet_chips)
+        self.ui.btn_all_in_chip.clicked.connect(self._all_in_bet_chips)
 
         # Conexiones de Hilos
         self.telemetry_thread.telemetry_signal.connect(self.update_telemetry)
@@ -890,13 +1270,43 @@ class PokerGameController(QMainWindow):
         self.telemetry_thread.start()
         self.gpio_thread.start()
 
-        self.start_new_hand()
+        # Diferir arranque de mano y activación de ventana para macOS/Linux
+        QTimer.singleShot(0, self.start_new_hand)
+        QTimer.singleShot(120, self._forzar_foco_ventana)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "shuffle_overlay") and self.shuffle_overlay is not None:
+            self.shuffle_overlay.setGeometry(self.ui.central_widget.rect())
+
+    def _forzar_foco_ventana(self):
+        _activar_app_macos()
+        self.raise_()
+        self.activateWindow()
+        self.setFocus()
+
+    def _open_history(self):
+        self.sonidos.reproducir("boton")
+        self.history_win.show()
+
+    def _open_hw(self):
+        self.sonidos.reproducir("boton")
+        self.hw_win.show()
+
+    def _clear_bet_chips(self):
+        self.sonidos.reproducir("boton")
+        self.ui.slider_bet.setValue(min(BIG_BLIND, max(10, self.max_raise_available())))
+
+    def _all_in_bet_chips(self):
+        self.sonidos.reproducir("ficha")
+        self.ui.slider_bet.setValue(max(10, self.max_raise_available()))
 
     def _sincronizar_billetera(self):
         establecer_saldo(self.players[0].chips)
 
     def return_to_casino(self):
         """Guarda las fichas actuales en la billetera y regresa al casino principal."""
+        self.sonidos.reproducir("boton")
         self._sincronizar_billetera()
         self.close()
 
@@ -938,6 +1348,7 @@ class PokerGameController(QMainWindow):
             panel["group"].setStyleSheet(active_style if active_idx == i else default_style)
 
     def add_chip_to_bet(self, chip_value):
+        self.sonidos.reproducir("ficha")
         max_r = max(10, self.max_raise_available())
         new_val = min(self.ui.slider_bet.value() + chip_value, max_r)
         self.ui.slider_bet.setValue(new_val)
@@ -949,12 +1360,13 @@ class PokerGameController(QMainWindow):
                 return idx
         return start_idx
 
-    # --- INICIO DE MANO Y CIEGAS ---
+    # --- INICIO DE MANO, ANIMACIÓN SHUFFLE Y CIEGAS ---
     def start_new_hand(self):
         alive_players = [p for p in self.players if p.chips > 0]
 
         if self.players[0].chips <= 0:
             self._sincronizar_billetera()
+            self.sonidos.reproducir("perder")
             QMessageBox.information(self, "Fin del Juego", "💀 Te quedaste sin fichas ($0). ¡Has sido eliminado de la mesa!")
             self.ui.btn_new_hand.setEnabled(False)
             self.enable_player_buttons(False)
@@ -963,6 +1375,7 @@ class PokerGameController(QMainWindow):
         if len(alive_players) == 1:
             winner = alive_players[0]
             self._sincronizar_billetera()
+            self.sonidos.reproducir("ganar")
             QMessageBox.information(self, "🏆 ¡Campeón de la Mesa!", f"¡{winner.name} eliminó a todos y ganó el torneo!")
             self.ui.btn_new_hand.setEnabled(False)
             self.enable_player_buttons(False)
@@ -1009,6 +1422,33 @@ class PokerGameController(QMainWindow):
         self.pot = sb_amt + bb_amt
         self._sincronizar_billetera()
 
+        # Ocultar cartas mientras corre la animación de barajado y reparto
+        for i in range(2):
+            self.ui.player_cards_widgets[i].set_card("?")
+        for b_idx in range(1, 5):
+            panel = self.ui.bot_panels[b_idx - 1]
+            for i in range(2):
+                panel["cards"][i].set_card("--")
+        for i in range(5):
+            self.ui.community_widgets[i].set_card("--")
+
+        self.ui.btn_new_hand.setEnabled(False)
+        self.enable_player_buttons(False)
+        self.ui.lbl_table_info.setStyleSheet("color: #ffd32a; font-size: 11px; font-weight: bold;")
+        self.ui.lbl_table_info.setText("🔀 Barajando mazo...")
+        self.ui.lbl_hand_eval.setText("Tu Jugada: Repartiendo...")
+
+        self._pending_deal_state = (sb_idx, bb_idx, sb_amt, bb_amt, utg_idx)
+        self.shuffle_overlay.start(duration=1.05)
+
+    def _on_shuffle_animation_finished(self):
+        if self._pending_deal_state is None:
+            return
+        sb_idx, bb_idx, sb_amt, bb_amt, utg_idx = self._pending_deal_state
+        self._pending_deal_state = None
+
+        self.sonidos.reproducir("ficha")
+
         for i in range(2):
             self.ui.player_cards_widgets[i].set_card(str(self.players[0].cards[i]))
         for b_idx in range(1, 5):
@@ -1016,9 +1456,6 @@ class PokerGameController(QMainWindow):
             card_face = "--" if self.players[b_idx].folded else "🂠"
             for i in range(2):
                 panel["cards"][i].set_card(card_face)
-
-        for i in range(5):
-            self.ui.community_widgets[i].set_card("--")
 
         for p in self.players:
             if p.chips <= 0 and p.folded:
@@ -1045,9 +1482,7 @@ class PokerGameController(QMainWindow):
                 panel["lbl_status"].setText(role_badge if role_badge else "En espera...")
                 panel["progress"].setValue(0)
 
-        self.ui.btn_new_hand.setEnabled(False)
         self.update_ui_counters()
-
         self.current_turn_idx = utg_idx
         self.process_next_turn()
 
@@ -1065,7 +1500,7 @@ class PokerGameController(QMainWindow):
         return True
 
     def process_next_turn(self):
-        if self.hand_over:
+        if self.hand_over or self.shuffle_overlay.active:
             return
 
         unfolded = self.unfolded_players()
@@ -1086,12 +1521,15 @@ class PokerGameController(QMainWindow):
             return
 
         self.highlight_active_seat(self.current_turn_idx)
-        self.ui.lbl_table_info.setText(f"Turno de: {p.name}")
 
         if p.is_human:
+            self.ui.lbl_table_info.setStyleSheet("color: #0be881; font-size: 11px; font-weight: bold;")
+            self.ui.lbl_table_info.setText("🟢 ¡TU TURNO! Haz clic para jugar")
             self.update_ui_counters()
             self.enable_player_buttons(True)
         else:
+            self.ui.lbl_table_info.setStyleSheet("color: #0fbcf9; font-size: 11px; font-weight: bold;")
+            self.ui.lbl_table_info.setText(f"Turno de: {p.name}")
             self.enable_player_buttons(False)
             QTimer.singleShot(300, lambda idx=p.idx: self.trigger_bot_turn(idx))
 
@@ -1105,7 +1543,7 @@ class PokerGameController(QMainWindow):
         self.ui.slider_bet.setValue(new_val)
 
     def handle_hw_action(self, action):
-        if self.hand_over or self.current_turn_idx != 0:
+        if self.hand_over or self.shuffle_overlay.active or self.current_turn_idx != 0:
             return
 
         if action == "FOLD" and self.ui.btn_fold.isEnabled():
@@ -1122,6 +1560,7 @@ class PokerGameController(QMainWindow):
                 self.player_call()
 
     def player_fold(self):
+        self.sonidos.reproducir("perder")
         human = self.players[0]
         human.folded = True
         human.acted = True
@@ -1140,6 +1579,7 @@ class PokerGameController(QMainWindow):
         human.acted = True
         self._sincronizar_billetera()
 
+        self.sonidos.reproducir("ficha" if call_amt > 0 else "carta")
         badge = f"IGUALA +${call_amt}" if call_amt > 0 else "PASA (CHECK)"
         self.ui.player_bet_stack.set_Stack(human.round_bet, badge)
         self.update_ui_counters()
@@ -1158,6 +1598,7 @@ class PokerGameController(QMainWindow):
             self.player_call()
             return
 
+        self.sonidos.reproducir("ficha")
         human.chips -= total_put
         human.round_bet += total_put
         self.pot += total_put
@@ -1186,12 +1627,21 @@ class PokerGameController(QMainWindow):
         to_call = self.to_call_for(bot_idx)
         max_opp = self.max_opponent_chips(bot_idx)
 
+        if self.bot_thread is not None:
+            try:
+                if self.bot_thread.isRunning():
+                    self.bot_thread.wait(300)
+            except RuntimeError:
+                pass
+
         self.bot_thread = BotAIThread(
             bot_idx, bot.style, to_call, self.pot, bot.chips, max_opp,
-            bot.cards, self.community_cards, self.raises_this_round
+            bot.cards, self.community_cards, self.raises_this_round,
+            parent=self
         )
         self.bot_thread.progress_signal.connect(self.update_bot_progress)
         self.bot_thread.decision_signal.connect(self.process_bot_decision)
+        self.bot_thread.finished.connect(self.bot_thread.deleteLater)
         self.bot_thread.start()
 
     def update_bot_progress(self, bot_idx, val):
@@ -1204,6 +1654,7 @@ class PokerGameController(QMainWindow):
         to_call = self.to_call_for(bot_idx)
 
         if action == "FOLD":
+            self.sonidos.reproducir("carta")
             bot.folded = True
             bot.acted = True
             panel["stack"].set_Stack(bot.round_bet, "❌ SE RETIRA")
@@ -1217,6 +1668,7 @@ class PokerGameController(QMainWindow):
             bot.round_bet += amt
             self.pot += amt
             bot.acted = True
+            self.sonidos.reproducir("ficha" if amt > 0 else "carta")
             badge = f"IGUALA (${bot.round_bet})" if amt > 0 else "PASA (CHECK)"
             panel["stack"].set_Stack(bot.round_bet, badge)
             panel["lbl_status"].setText(f"✅ {badge}")
@@ -1227,6 +1679,7 @@ class PokerGameController(QMainWindow):
                 self.process_bot_decision(bot_idx, "CALL", 0)
                 return
 
+            self.sonidos.reproducir("ficha")
             bot.chips -= total_put
             bot.round_bet += total_put
             self.pot += total_put
@@ -1247,6 +1700,18 @@ class PokerGameController(QMainWindow):
 
     # --- AVANCE DE ETAPAS ---
     def advance_stage(self):
+        # Devolver el exceso de apuesta no cubierta en situaciones de All-In
+        bets_desc = sorted([p.round_bet for p in self.players if p.round_bet > 0], reverse=True)
+        if len(bets_desc) >= 2 and bets_desc[0] > bets_desc[1]:
+            exceso = bets_desc[0] - bets_desc[1]
+            for p in self.players:
+                if p.round_bet == bets_desc[0]:
+                    p.chips += exceso
+                    p.round_bet -= exceso
+                    self.pot -= exceso
+                    self._sincronizar_billetera()
+                    break
+
         self.stage += 1
         self.raises_this_round = 0
         for p in self.players:
@@ -1255,8 +1720,10 @@ class PokerGameController(QMainWindow):
 
         if self.stage == 1:
             self.community_cards.extend(self.deck.draw(3))
+            self.sonidos.reproducir("carta")
         elif self.stage in [2, 3]:
             self.community_cards.extend(self.deck.draw(1))
+            self.sonidos.reproducir("carta")
         elif self.stage >= 4:
             self.resolve_showdown()
             return
@@ -1288,8 +1755,10 @@ class PokerGameController(QMainWindow):
         self.ui.lbl_table_info.setText(f"🏆 ¡{winner.name} gana ${self.pot} por retiro de los demás!")
 
         if winner.is_human:
+            self.sonidos.reproducir("ganar")
             self.ui.player_bet_stack.set_Stack(self.pot, "🏆 ¡GANADOR!")
         else:
+            self.sonidos.reproducir("perder")
             panel = self.ui.bot_panels[winner.idx - 1]
             panel["stack"].set_Stack(self.pot, "🏆 ¡GANADOR!")
             panel["lbl_status"].setText(f"🏆 Gana ${self.pot} (Todos Fold)")
@@ -1317,15 +1786,22 @@ class PokerGameController(QMainWindow):
         share = self.pot // len(winners)
         remainder = self.pot % len(winners)
 
+        human_won = False
         for idx, w in enumerate(winners):
             gain = share + (remainder if idx == 0 else 0)
             w.chips += gain
             if w.is_human:
+                human_won = True
                 self.ui.player_bet_stack.set_Stack(gain, f"🏆 GANA: {best_hand_name}")
             else:
                 panel = self.ui.bot_panels[w.idx - 1]
                 panel["stack"].set_Stack(gain, f"🏆 GANA: {best_hand_name}")
                 panel["lbl_status"].setText(f"🏆 Gana ${gain} ({best_hand_name})")
+
+        if human_won:
+            self.sonidos.reproducir("ganar")
+        else:
+            self.sonidos.reproducir("perder")
 
         winner_names = ", ".join(w.name for w in winners)
         self.highlight_active_seat(winners[0].idx)
@@ -1380,6 +1856,11 @@ class PokerGameController(QMainWindow):
         self.ui.lbl_hand_eval.setText(f"Tu Jugada Actual: {hand_name}")
 
     def update_slider_label(self, val):
+        ahora = time.monotonic()
+        if self.ui.slider_bet.isEnabled() and (ahora - self._last_slider_sound_ts) > 0.08:
+            self._last_slider_sound_ts = ahora
+            self.sonidos.reproducir("boton")
+
         to_call = self.to_call_for(0)
         if to_call > 0:
             self.ui.lbl_raise_amount.setText(f"Igualar ${to_call} + Subir: ${val}")
@@ -1388,7 +1869,7 @@ class PokerGameController(QMainWindow):
         self.ui.staged_bet_stack.set_Stack(val, "PRE-APUESTA")
 
     def enable_player_buttons(self, enabled):
-        if self.hand_over or self.players[0].folded:
+        if self.hand_over or self.players[0].folded or self.shuffle_overlay.active:
             enabled = False
         can_raise = enabled and (self.max_raise_available() > 0) and (self.max_opponent_chips(0) > 0)
         self.ui.btn_fold.setEnabled(enabled)
@@ -1412,9 +1893,18 @@ class PokerGameController(QMainWindow):
         self.hw_win.lbl_dist.setText(f"Sensor Ultrasónico HC-SR04 (Trig 23 / Echo 24): {dist} cm")
 
     def closeEvent(self, event):
+        self.shuffle_overlay.stop()
         self._sincronizar_billetera()
         self.gpio_thread.stop()
         self.telemetry_thread.stop()
+        self.gpio_thread.wait(500)
+        self.telemetry_thread.wait(500)
+        if self.bot_thread is not None:
+            try:
+                if self.bot_thread.isRunning():
+                    self.bot_thread.wait(500)
+            except RuntimeError:
+                pass
         event.accept()
 
 
@@ -1423,7 +1913,23 @@ def iniciar_poker(ventana=None):
     import subprocess
     saldo_antes = obtener_saldo()
     ruta_script = os.path.abspath(__file__)
-    subprocess.run([sys.executable, ruta_script])
+
+    if ventana is not None:
+        try:
+            ventana.withdraw()
+            ventana.update()
+        except Exception:
+            pass
+
+    try:
+        subprocess.run([sys.executable, ruta_script], cwd=_PARENT_DIR)
+    finally:
+        if ventana is not None:
+            try:
+                ventana.deiconify()
+                ventana.lift()
+            except Exception:
+                pass
 
     saldo_despues = obtener_saldo()
     if saldo_despues > saldo_antes:
@@ -1434,7 +1940,9 @@ def iniciar_poker(ventana=None):
 
 
 if __name__ == "__main__":
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_SynthesizeMouseForUnhandledTouchEvents, True)
     app = QApplication(sys.argv)
+    _activar_app_macos()
     window = PokerGameController()
     window.show()
     window.raise_()

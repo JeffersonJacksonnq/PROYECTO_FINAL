@@ -1,5 +1,7 @@
-import pygame
+import math
+import array
 import random
+import pygame
 from itertools import combinations
 
 try:
@@ -18,6 +20,128 @@ except ImportError:
         dibujar_marco_grupo,
         dibujar_boton_casino,
     )
+
+
+# =====================================================================
+# MOTOR DE EFECTOS DE SONIDO DE CASINO (Procedural, sin archivos externos)
+# =====================================================================
+class SonidosCasino:
+    """Sintetiza efectos realistas de casino (barajado, cartas, fichas, clics y fanfarrias)."""
+    def __init__(self):
+        self.habilitado = False
+        self.sonidos = {}
+        try:
+            if not pygame.mixer.get_init():
+                pygame.mixer.init(frequency=44100, size=-16, channels=1, buffer=512)
+            self.habilitado = True
+            self._generar_banco_sonidos()
+        except Exception:
+            self.habilitado = False
+
+    def _crear_sound(self, muestras):
+        buf = array.array("h", [max(-32767, min(32767, int(m))) for m in muestras])
+        return pygame.mixer.Sound(buffer=buf)
+
+    def _generar_banco_sonidos(self):
+        sr = 44100
+
+        # 1. Deslizar / repartir carta (ruido filtrado + chasquido de cartulina)
+        n_card = int(sr * 0.055)
+        m_card = []
+        prev = 0.0
+        for i in range(n_card):
+            t = i / sr
+            env = math.exp(-t * 68.0)
+            ruido = random.uniform(-1.0, 1.0)
+            hp = ruido - prev * 0.65
+            prev = ruido
+            snap = math.sin(2 * math.pi * 210 * t) * math.exp(-t * 140.0) * 0.6
+            m_card.append((hp * 0.75 + snap) * env * 15000)
+        self.sonidos["carta"] = self._crear_sound(m_card)
+
+        # 2. Riffle Shuffle (cascada de 16 cartas entrelazándose + corte final)
+        n_shuf = int(sr * 0.62)
+        m_shuf = [0.0] * n_shuf
+        tiempos_ticks = [0.03 + (k ** 1.15) * 0.022 for k in range(16)] + [0.50]
+        for idx_t, t0 in enumerate(tiempos_ticks):
+            inicio = int(t0 * sr)
+            dur = int(sr * (0.045 if idx_t == len(tiempos_ticks) - 1 else 0.024))
+            prev_r = 0.0
+            for j in range(dur):
+                if inicio + j >= n_shuf:
+                    break
+                lt = j / sr
+                env = math.exp(-lt * (85.0 if idx_t == len(tiempos_ticks) - 1 else 150.0))
+                r = random.uniform(-1.0, 1.0)
+                hp = r - prev_r * 0.6
+                prev_r = r
+                thump = math.sin(2 * math.pi * (145 if idx_t == len(tiempos_ticks) - 1 else 260) * lt) * 0.5
+                m_shuf[inicio + j] += (hp * 0.8 + thump) * env * 13500
+        self.sonidos["shuffle"] = self._crear_sound(m_shuf)
+
+        # 3. Choque de fichas de casino (doble rebote cerámico)
+        n_chip = int(sr * 0.095)
+        m_chip = []
+        for i in range(n_chip):
+            t = i / sr
+            env1 = math.exp(-t * 95.0)
+            env2 = math.exp(-max(0.0, t - 0.032) * 110.0) if t >= 0.032 else 0.0
+            s1 = (
+                math.sin(2 * math.pi * 2380 * t) * 0.5
+                + math.sin(2 * math.pi * 3710 * t) * 0.35
+                + math.sin(2 * math.pi * 5180 * t) * 0.2
+            )
+            m_chip.append(s1 * (env1 + env2 * 0.65) * 14000)
+        self.sonidos["ficha"] = self._crear_sound(m_chip)
+
+        # 4. Clic sutil de interfaz / selección
+        n_clk = int(sr * 0.022)
+        m_clk = []
+        for i in range(n_clk):
+            t = i / sr
+            freq = 920 - t * 18000
+            env = math.exp(-t * 190.0)
+            m_clk.append(math.sin(2 * math.pi * max(220, freq) * t) * env * 11000)
+        self.sonidos["boton"] = self._crear_sound(m_clk)
+
+        # 5. Fanfarria de victoria / bajada exitosa
+        notas_win = [(523.25, 0.00), (659.25, 0.08), (783.99, 0.16), (1046.50, 0.24)]
+        n_win = int(sr * 0.58)
+        m_win = [0.0] * n_win
+        for freq, t0 in notas_win:
+            ini = int(t0 * sr)
+            dur = int(sr * 0.32)
+            for j in range(dur):
+                if ini + j >= n_win:
+                    break
+                lt = j / sr
+                env = math.exp(-lt * 8.5)
+                onda = math.sin(2 * math.pi * freq * lt) * 0.7 + math.sin(2 * math.pi * freq * 2 * lt) * 0.22
+                m_win[ini + j] += onda * env * 11000
+        self.sonidos["ganar"] = self._crear_sound(m_win)
+
+        # 6. Tono grave de retiro / pérdida de ronda
+        notas_lose = [(246.94, 0.00), (185.00, 0.14)]
+        n_lose = int(sr * 0.38)
+        m_lose = [0.0] * n_lose
+        for freq, t0 in notas_lose:
+            ini = int(t0 * sr)
+            dur = int(sr * 0.22)
+            for j in range(dur):
+                if ini + j >= n_lose:
+                    break
+                lt = j / sr
+                env = math.exp(-lt * 11.0)
+                onda = math.sin(2 * math.pi * freq * lt) * 0.8 + math.sin(2 * math.pi * freq * 0.5 * lt) * 0.3
+                m_lose[ini + j] += onda * env * 11000
+        self.sonidos["perder"] = self._crear_sound(m_lose)
+
+    def reproducir(self, nombre):
+        if self.habilitado and nombre in self.sonidos:
+            try:
+                self.sonidos[nombre].play()
+            except Exception:
+                pass
 
 
 class Carta:
@@ -68,11 +192,15 @@ class MinijuegoCarioca:
         {"nombre": "Ronda 4: 3 Tríos", "trios": 3, "escalas": 0},
     ]
 
+    DURACION_SHUFFLE_MS = 1150
+    DURACION_REBARAJAR_MS = 680
+
     def __init__(self, ancho_pantalla=1100, alto_pantalla=740):
         self.activo = False
         self.ancho_pantalla = ancho_pantalla
         self.alto_pantalla = alto_pantalla
         self.flotantes = GestorTextosFlotantes()
+        self.sonidos = SonidosCasino()
 
         self.ancho = min(1076, ancho_pantalla - 16)
         self.alto = min(716, alto_pantalla - 16)
@@ -122,6 +250,13 @@ class MinijuegoCarioca:
         self.pos_mouse_actual = (0, 0)
         self.arrastrando_activo = False
 
+        # Estado de animación de barajado
+        self.anim_shuffle_inicio = 0
+        self.anim_shuffle_duracion = self.DURACION_SHUFFLE_MS
+        self.fase_post_shuffle = "ROBAR"
+        self.mensaje_post_shuffle = ""
+        self._ultimo_tick_reparto = -1
+
         # Control de turnos (0 = Tú, 1..3 = Bots)
         self.turno_actual = 0
         self.tiempo_proximo_bot = 0
@@ -142,9 +277,26 @@ class MinijuegoCarioca:
         self.activo = True
         if self.fase == "FIN_PARTIDA":
             self.iniciar_partida()
+        else:
+            self._iniciar_animacion_shuffle(
+                duracion=self.DURACION_SHUFFLE_MS,
+                fase_siguiente=self.fase if self.fase != "BARAJANDO" else "ROBAR",
+                mensaje_siguiente="Tu turno: arrastra una carta del MAZO o POZO a tu mano (o haz clic).",
+            )
 
     def cerrar(self):
+        self.sonidos.reproducir("boton")
         self.activo = False
+
+    def _iniciar_animacion_shuffle(self, duracion, fase_siguiente, mensaje_siguiente):
+        self.fase = "BARAJANDO"
+        self.anim_shuffle_inicio = pygame.time.get_ticks()
+        self.anim_shuffle_duracion = duracion
+        self.fase_post_shuffle = fase_siguiente
+        self.mensaje_post_shuffle = mensaje_siguiente
+        self._ultimo_tick_reparto = -1
+        self.mensaje = "Barajando el mazo y repartiendo cartas..."
+        self.sonidos.reproducir("shuffle")
 
     def iniciar_partida(self):
         self.ronda_idx = 0
@@ -169,8 +321,11 @@ class MinijuegoCarioca:
         self.jugador_bajado = False
         self._cancelar_arrastre()
         self.turno_actual = 0
-        self.fase = "ROBAR"
-        self.mensaje = "Tu turno: arrastra una carta del MAZO o POZO a tu mano (o haz clic)."
+        self._iniciar_animacion_shuffle(
+            duracion=self.DURACION_SHUFFLE_MS,
+            fase_siguiente="ROBAR",
+            mensaje_siguiente="Tu turno: arrastra una carta del MAZO o POZO a tu mano (o haz clic).",
+        )
 
     def _cancelar_arrastre(self):
         self.origen_arrastre = None
@@ -249,7 +404,7 @@ class MinijuegoCarioca:
         mejor_as_alto = False
         for as_alto in (False, True):
             vals = sorted([14 if (as_alto and c.valor == 1) else c.valor for c in normales])
-            if len(set(vals)) != len(vals):
+            if len(set(vals)) == len(vals):
                 rango = vals[-1] - vals[0] + 1
                 if rango - len(vals) <= len(jokers):
                     mejor_as_alto = as_alto
@@ -342,7 +497,7 @@ class MinijuegoCarioca:
             return False
 
         if not self.mazo:
-            self._reciclar_pozo()
+            self._reciclar_pozo(animar=False)
         if not self.mazo:
             self.mensaje = "No quedan cartas en el mazo."
             return False
@@ -353,6 +508,7 @@ class MinijuegoCarioca:
         else:
             self.mano_jugador.append(carta)
 
+        self.sonidos.reproducir("carta")
         self.fase = "BOTAR"
         self.mensaje = "Robaste del mazo. Selecciona y arrastra tus cartas a la mesa o bota 1 al pozo."
         return True
@@ -374,13 +530,15 @@ class MinijuegoCarioca:
         else:
             self.mano_jugador.append(carta)
 
+        self.sonidos.reproducir("carta")
         self.fase = "BOTAR"
         self.mensaje = f"Robaste {carta.texto_valor()} del pozo. Arrastra tu juego a la mesa o bota 1."
         return True
 
     def _ordenar_mano(self):
-        if self.turno_actual != 0:
+        if self.turno_actual != 0 or self.fase == "BARAJANDO":
             return
+        self.sonidos.reproducir("carta")
         self.orden_por_pinta = not self.orden_por_pinta
         if self.orden_por_pinta:
             self.mano_jugador.sort(key=lambda c: (c.pinta, c.valor))
@@ -389,9 +547,11 @@ class MinijuegoCarioca:
             self.mano_jugador.sort(key=lambda c: (c.valor, c.pinta))
             self.mensaje = "Mano ordenada por número (Jokers a la izquierda)."
 
-    def _limpiar_grupos(self):
-        if self.turno_actual != 0:
+    def _limpiar_grupos(self, silencioso=False):
+        if self.turno_actual != 0 and not silencioso:
             return
+        if not silencioso:
+            self.sonidos.reproducir("boton")
         if not self.grupos_preparados:
             for c in self.mano_jugador:
                 c.seleccionada = False
@@ -412,6 +572,7 @@ class MinijuegoCarioca:
             carta.seleccionada = False
             if carta in self.mano_jugador:
                 self.mano_jugador.remove(carta)
+            self.sonidos.reproducir("ficha")
             self.mensaje = f"Colocaste {carta.texto_valor()} en un Trío (ordenado)."
             self._verificar_victoria_ronda()
             return True
@@ -421,6 +582,7 @@ class MinijuegoCarioca:
             carta.seleccionada = False
             if carta in self.mano_jugador:
                 self.mano_jugador.remove(carta)
+            self.sonidos.reproducir("ficha")
             self.mensaje = f"Colocaste {carta.texto_valor()} en una Escala (ordenada)."
             self._verificar_victoria_ronda()
             return True
@@ -446,6 +608,7 @@ class MinijuegoCarioca:
                         self.mano_jugador.remove(carta)
                     joker_obj.seleccionada = False
                     self.mano_jugador.append(joker_obj)
+                    self.sonidos.reproducir("ganar")
                     self.flotantes.agregar(
                         "¡JOKER RESCATADO!",
                         self.zona_mesa.centerx,
@@ -496,6 +659,7 @@ class MinijuegoCarioca:
             self.mesa_jugador.extend(self.grupos_preparados)
             self.grupos_preparados.clear()
             self.jugador_bajado = True
+            self.sonidos.reproducir("ganar")
             self.flotantes.agregar(
                 "¡BAJADO!",
                 self.zona_mesa.centerx,
@@ -515,6 +679,7 @@ class MinijuegoCarioca:
             self.mesa_jugador.extend(self.grupos_preparados + particion)
             self.grupos_preparados.clear()
             self.jugador_bajado = True
+            self.sonidos.reproducir("ganar")
             self.flotantes.agregar(
                 "¡BAJADO!",
                 self.zona_mesa.centerx,
@@ -533,6 +698,7 @@ class MinijuegoCarioca:
                     if c in self.mano_jugador:
                         self.mano_jugador.remove(c)
                 self.grupos_preparados.append(("TRIO", grupo_ord))
+                self.sonidos.reproducir("ficha")
                 self.mensaje = "Trío ordenado en mesa. Arrastra el siguiente grupo para completar la bajada."
                 return True
 
@@ -543,6 +709,7 @@ class MinijuegoCarioca:
                     if c in self.mano_jugador:
                         self.mano_jugador.remove(c)
                 self.grupos_preparados.append(("ESCALA", grupo_ord))
+                self.sonidos.reproducir("ficha")
                 self.mensaje = "Escala ordenada en mesa. Arrastra el siguiente grupo para completar la bajada."
                 return True
 
@@ -568,6 +735,7 @@ class MinijuegoCarioca:
         if carta in self.mano_jugador:
             self.mano_jugador.remove(carta)
         self.pozo.append(carta)
+        self.sonidos.reproducir("carta")
 
         if self._verificar_victoria_ronda():
             return True
@@ -684,12 +852,14 @@ class MinijuegoCarioca:
         if self._bot_quiere_pozo(bot):
             carta_robada = self.pozo.pop()
             bot.mano.append(carta_robada)
+            self.sonidos.reproducir("carta")
             detalle = f"robó {carta_robada.texto_valor()} del pozo"
         else:
             if not self.mazo:
-                self._reciclar_pozo()
+                self._reciclar_pozo(animar=False)
             if self.mazo:
                 bot.mano.append(self.mazo.pop())
+                self.sonidos.reproducir("carta")
             detalle = "robó del mazo"
 
         if not bot.bajado:
@@ -704,6 +874,7 @@ class MinijuegoCarioca:
                             bot.mano.remove(c)
                     bot.mesa.extend(particion)
                     bot.bajado = True
+                    self.sonidos.reproducir("ficha")
                     detalle = "¡se bajó con su contrato!"
 
                     vx, vy = self.rect_ventana.x, self.rect_ventana.y
@@ -770,6 +941,7 @@ class MinijuegoCarioca:
 
         bot.mano.remove(peor)
         self.pozo.append(peor)
+        self.sonidos.reproducir("carta")
         bot.ultima_accion = f"{detalle}, botó {peor.texto_valor()}"
 
         if not bot.mano:
@@ -802,15 +974,26 @@ class MinijuegoCarioca:
             self.mensaje = f"{bot_actual.nombre} {bot_actual.ultima_accion}. Turno de {siguiente.nombre}..."
         else:
             self.turno_actual = 0
-            self.fase = "ROBAR"
-            self.mensaje = f"{bot_actual.nombre} {bot_actual.ultima_accion}. Tu turno: roba carta."
+            if not self.mazo and len(self.pozo) > 1:
+                self._reciclar_pozo(animar=True)
+            else:
+                self.fase = "ROBAR"
+                self.mensaje = f"{bot_actual.nombre} {bot_actual.ultima_accion}. Tu turno: roba carta."
 
-    def _reciclar_pozo(self):
+    def _reciclar_pozo(self, animar=True):
         if len(self.pozo) > 1:
             tope = self.pozo.pop()
             self.mazo = self.pozo[:]
             random.shuffle(self.mazo)
             self.pozo = [tope]
+            if animar:
+                self._iniciar_animacion_shuffle(
+                    duracion=self.DURACION_REBARAJAR_MS,
+                    fase_siguiente="ROBAR",
+                    mensaje_siguiente="¡Pozo rebarajado en el mazo! Tu turno: roba carta.",
+                )
+            else:
+                self.sonidos.reproducir("shuffle")
 
     def _verificar_victoria_ronda(self):
         if len(self.mano_jugador) == 0 and len(self.grupos_preparados) == 0:
@@ -819,13 +1002,14 @@ class MinijuegoCarioca:
         return False
 
     def _cerrar_ronda(self, ganador):
-        self._limpiar_grupos()
+        self._limpiar_grupos(silencioso=True)
         self._cancelar_arrastre()
         self.turno_actual = 0
 
         penal_j = sum(c.puntos() for c in self.mano_jugador)
         self.pts_jugador += penal_j
         if penal_j == 0:
+            self.sonidos.reproducir("ganar")
             self.flotantes.agregar(
                 "¡CORTASTE! (0 pts)",
                 self.zona_mano.centerx,
@@ -833,6 +1017,7 @@ class MinijuegoCarioca:
                 PALETA["verde_activo"],
             )
         else:
+            self.sonidos.reproducir("perder")
             self.flotantes.agregar(
                 f"+{penal_j} pts",
                 self.zona_mano.centerx,
@@ -873,7 +1058,7 @@ class MinijuegoCarioca:
             if event.key == pygame.K_ESCAPE:
                 self.cerrar()
                 return
-            elif event.key == pygame.K_o and self.turno_actual == 0:
+            elif event.key == pygame.K_o and self.turno_actual == 0 and self.fase != "BARAJANDO":
                 self._ordenar_mano()
                 return
 
@@ -885,12 +1070,17 @@ class MinijuegoCarioca:
                 self.cerrar()
                 return
 
+            if self.fase == "BARAJANDO":
+                return
+
             if self.fase == "FIN_RONDA":
+                self.sonidos.reproducir("boton")
                 self.ronda_idx += 1
                 self.iniciar_ronda()
                 return
 
             if self.fase == "FIN_PARTIDA":
+                self.sonidos.reproducir("boton")
                 self.iniciar_partida()
                 return
 
@@ -997,6 +1187,7 @@ class MinijuegoCarioca:
                     if 0 <= self.idx_arrastre < len(self.mano_jugador):
                         carta = self.mano_jugador[self.idx_arrastre]
                         carta.seleccionada = not carta.seleccionada
+                        self.sonidos.reproducir("boton")
                 else:
                     if self.rect_pozo.inflate(22, 22).collidepoint(pos):
                         self._procesar_botar_cartas(list(self.cartas_arrastradas))
@@ -1004,6 +1195,87 @@ class MinijuegoCarioca:
                         self._procesar_bajada_o_colocacion(list(self.cartas_arrastradas), pos_soltar=pos)
 
             self._cancelar_arrastre()
+
+    # =================================================================
+    # ANIMACIÓN DE BARAJADO RIFFLE + REPARTO EN CASCADA
+    # =================================================================
+    def _dibujar_animacion_shuffle(self, surface):
+        ahora = pygame.time.get_ticks()
+        transcurrido = ahora - self.anim_shuffle_inicio
+        progreso = min(1.0, transcurrido / max(1, self.anim_shuffle_duracion))
+
+        if progreso >= 1.0:
+            self.fase = self.fase_post_shuffle
+            self.mensaje = self.mensaje_post_shuffle
+            return
+
+        cx, cy = self.zona_mesa.center
+        cw, ch = 64, 92
+
+        # Halo dorado pulsante sobre el paño
+        aura = pygame.Surface((380, 210), pygame.SRCALPHA)
+        alpha_aura = int(55 + 35 * math.sin(progreso * math.pi * 6))
+        pygame.draw.ellipse(aura, (255, 211, 42, alpha_aura), aura.get_rect())
+        surface.blit(aura, (cx - 190, cy - 105))
+
+        if progreso < 0.65:
+            # Fase 1: Riffle Shuffle en arco parabólico + corte final
+            p_riffle = progreso / 0.65
+            num_cartas = 14
+            for i in range(num_cartas):
+                lado = -1 if i % 2 == 0 else 1
+                retraso = i / num_cartas
+                local_t = max(0.0, min(1.0, (p_riffle - retraso * 0.45) / 0.55))
+
+                # Separación inicial -> arco hacia el centro -> apilado
+                sep_x = lado * (95 * (1.0 - local_t))
+                arco_y = -math.sin(local_t * math.pi) * 44 - (i * 1.4)
+                angulo = lado * (18.0 * (1.0 - local_t))
+
+                carta_surf = pygame.Surface((cw, ch), pygame.SRCALPHA)
+                dibujar_carta_poker(carta_surf, pygame.Rect(0, 0, cw, ch), boca_abajo=True, resaltada=(i == num_cartas - 1))
+                rotada = pygame.transform.rotate(carta_surf, angulo)
+                rect_rot = rotada.get_rect(center=(int(cx + sep_x), int(cy + arco_y)))
+                surface.blit(rotada, rect_rot)
+        else:
+            # Fase 2: Mazo central + cartas volando hacia los jugadores
+            p_deal = (progreso - 0.65) / 0.35
+            dibujar_carta_poker(surface, pygame.Rect(cx - cw // 2, cy - ch // 2, cw, ch), boca_abajo=True, resaltada=True)
+
+            vx, vy = self.rect_ventana.x, self.rect_ventana.y
+            destinos = [
+                (self.zona_mano.centerx, self.zona_mano.centery),
+                (vx + 180, vy + 114),
+                (vx + self.ancho // 2, vy + 114),
+                (vx + self.ancho - 180, vy + 114),
+            ]
+            total_vuelos = 8
+            paso_tick = int(p_deal * total_vuelos)
+            if paso_tick > self._ultimo_tick_reparto and paso_tick < total_vuelos:
+                self._ultimo_tick_reparto = paso_tick
+                self.sonidos.reproducir("carta")
+
+            for k in range(total_vuelos):
+                t_ini = k / total_vuelos
+                if p_deal < t_ini:
+                    continue
+                lt = min(1.0, (p_deal - t_ini) * 3.2)
+                ease = 1.0 - (1.0 - lt) ** 3
+                dx, dy = destinos[k % len(destinos)]
+                px = int(cx + (dx - cx) * ease)
+                py = int(cy + (dy - cy) * ease - math.sin(lt * math.pi) * 28)
+
+                carta_surf = pygame.Surface((52, 74), pygame.SRCALPHA)
+                dibujar_carta_poker(carta_surf, pygame.Rect(0, 0, 52, 74), boca_abajo=True, resaltada=True)
+                rotada = pygame.transform.rotate(carta_surf, (1.0 - ease) * 35 * (-1 if k % 2 else 1))
+                surface.blit(rotada, rotada.get_rect(center=(px, py)))
+
+        # Cartel estilizado de barajado
+        badge = pygame.Rect(cx - 145, cy + 56, 290, 30)
+        pygame.draw.rect(surface, PALETA["panel_oscuro"], badge, border_radius=8)
+        pygame.draw.rect(surface, PALETA["dorado"], badge, 2, border_radius=8)
+        txt_b = self.font_chica.render("BARAJANDO Y REPARTIENDO...", True, PALETA["dorado"])
+        surface.blit(txt_b, txt_b.get_rect(center=badge.center))
 
     # =================================================================
     # DIBUJO DE INTERFAZ UNIFICADA CON RASPYPOKER
@@ -1060,7 +1332,8 @@ class MinijuegoCarioca:
         if not self.activo:
             return
 
-        self._actualizar_turnos_bots()
+        if self.fase != "BARAJANDO":
+            self._actualizar_turnos_bots()
 
         # Fondo oscuro translúcido exterior + Paño principal #073b1a con borde #ffd32a
         sombra = pygame.Surface((self.ancho_pantalla, self.alto_pantalla), pygame.SRCALPHA)
@@ -1111,7 +1384,7 @@ class MinijuegoCarioca:
         for i, bot in enumerate(self.bots):
             bx = vx + 18 + i * (ancho_bot + gap_bots)
             rect_bot = pygame.Rect(bx, panel_y, ancho_bot, panel_h)
-            es_su_turno = (self.turno_actual == bot.idx)
+            es_su_turno = (self.turno_actual == bot.idx and self.fase != "BARAJANDO")
 
             estado_tag = "BAJADO" if bot.bajado else f"{len(bot.mano)} cartas"
             dibujar_marco_grupo(
@@ -1122,10 +1395,11 @@ class MinijuegoCarioca:
                 activo=es_su_turno,
             )
 
-            esp_mini = min(18, (ancho_bot - 48) // max(1, len(bot.mano)))
-            for c_idx in range(len(bot.mano)):
-                r_mini = pygame.Rect(bx + 12 + c_idx * esp_mini, panel_y + 18, 32, 46)
-                self._dibujar_carta(surface, None, r_mini, boca_abajo=True)
+            if self.fase != "BARAJANDO":
+                esp_mini = min(18, (ancho_bot - 48) // max(1, len(bot.mano)))
+                for c_idx in range(len(bot.mano)):
+                    r_mini = pygame.Rect(bx + 12 + c_idx * esp_mini, panel_y + 18, 32, 46)
+                    self._dibujar_carta(surface, None, r_mini, boca_abajo=True)
 
             color_acc = PALETA["cian_info"] if es_su_turno else PALETA["texto_sec"]
             lbl_acc = self.font_mini.render(bot.ultima_accion, True, color_acc)
@@ -1146,7 +1420,7 @@ class MinijuegoCarioca:
             and self.arrastrando_activo
             and self.rect_pozo.inflate(22, 22).collidepoint(self.pos_mouse_actual)
         )
-        if self.pozo:
+        if self.pozo and self.fase != "BARAJANDO":
             self._dibujar_carta(surface, self.pozo[-1], self.rect_pozo, resaltada=(es_turno_robar or arrastrando_al_pozo))
         else:
             dibujar_carta_poker(surface, self.rect_pozo, vacia=True)
@@ -1174,7 +1448,7 @@ class MinijuegoCarioca:
             self.zona_mesa,
             "Paño Central — Arrastra tus cartas aquí para bajarte o colocar",
             self.font_chica,
-            activo=arrastrando_a_mesa,
+            activo=(arrastrando_a_mesa or self.fase == "BARAJANDO"),
         )
 
         pilas_a_dibujar = []
@@ -1210,7 +1484,7 @@ class MinijuegoCarioca:
                     paso_y=paso_v,
                 )
                 px += ancho_col + 8
-        else:
+        elif self.fase != "BARAJANDO":
             vacio_txt = self.font_texto.render(
                 "Arrastra aquí tu trío/escala (o todo tu contrato junto) para bajarte.",
                 True,
@@ -1218,15 +1492,15 @@ class MinijuegoCarioca:
             )
             surface.blit(vacio_txt, vacio_txt.get_rect(center=self.zona_mesa.center))
 
-        # --- BARRA DE MENSAJES (Estilo barra de estado #1e272e) ---
+        # --- BARRA DE MENSAJES ---
         barra_msg = pygame.Rect(vx + 18, self.btn_ordenar.top - 34, self.ancho - 36, 28)
         pygame.draw.rect(surface, PALETA["panel_oscuro"], barra_msg, border_radius=6)
         pygame.draw.rect(surface, PALETA["dorado_suave"], barra_msg, 1, border_radius=6)
         txt_msg = self.font_chica.render(self.mensaje, True, PALETA["blanco"])
         surface.blit(txt_msg, (barra_msg.x + 12, barra_msg.centery - txt_msg.get_height() // 2))
 
-        # --- BOTONES DE ACCIÓN (Idénticos a QPushButton de RaspyPoker) ---
-        es_mi_turno = (self.turno_actual == 0)
+        # --- BOTONES DE ACCIÓN ---
+        es_mi_turno = (self.turno_actual == 0 and self.fase != "BARAJANDO")
         sel_count = len(self._cartas_seleccionadas())
         puede_botar = (es_mi_turno and self.fase == "BOTAR" and sel_count == 1)
         puede_bajarse = (es_mi_turno and self.fase == "BOTAR" and not self.jugador_bajado and (len(self.grupos_preparados) > 0 or sel_count >= 6))
@@ -1248,7 +1522,7 @@ class MinijuegoCarioca:
             estilo="rojo", activo=puede_botar,
         )
 
-        # --- ZONA DE LA MANO DEL JUGADOR (Estilo player_group de RaspyPoker) ---
+        # --- ZONA DE LA MANO DEL JUGADOR ---
         arrastrando_robar = (self.origen_arrastre in ("MAZO", "POZO") and self.arrastrando_activo)
         dibujar_marco_grupo(
             surface,
@@ -1266,7 +1540,7 @@ class MinijuegoCarioca:
             else set()
         )
 
-        if n > 0:
+        if n > 0 and self.fase != "BARAJANDO":
             espacio = min(64, (self.ancho - 100) // max(1, n))
             inicio_x = vx + 26
             base_y = self.zona_mano.y + 22
@@ -1304,6 +1578,10 @@ class MinijuegoCarioca:
                 for k, c_vol in enumerate(self.cartas_arrastradas):
                     r_flot = pygame.Rect(start_x + k * 26, my - 50, 70, 100)
                     self._dibujar_carta(surface, c_vol, r_flot, resaltada=True)
+
+        # --- ANIMACIÓN DE BARAJADO SOBRE EL PAÑO ---
+        if self.fase == "BARAJANDO":
+            self._dibujar_animacion_shuffle(surface)
 
         ayuda = self.font_mini.render(
             "Arrastra del Mazo/Pozo a tu mano | Selecciona cartas y arrástralas juntas a la Mesa para bajarte | Arrastra 1 al Pozo para botar",

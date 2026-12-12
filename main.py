@@ -14,7 +14,7 @@ from src.ajustes import MenuAjustes, detectar_resolucion_maxima, crear_ventana_h
 from src.prestamos import SistemaPrestamos
 from src.efectos_hud import AdministradorFlotantes
 from src.logros import SistemaLogros
-from src.debug import dibujar_plano_debug
+from src.debug import dibujar_plano_debug, dibujar_menu_juegos_debug, manejar_evento_debug
 from src.ai_manager import hablar_con_npc
 from src.ajedrez import iniciar_ajedrez
 from src.poker import iniciar_poker
@@ -36,10 +36,30 @@ from src.billetera import (
     borrar_slot,
 )
 
+try:
+    from src.truco import MinijuegoTruco
+except ImportError:
+    from src.minijuego_truco import MinijuegoTruco
+
+try:
+    from src.carioca import iniciar_carioca
+except ImportError:
+    from src.minijuego_carioca import iniciar_carioca
+
 # =====================================================================
 # CONFIGURACIÓN EASTER EGG BACKROOMS (1.0 = 100% | 0.01 = 1%)
 # =====================================================================
 PROB_PUERTA_BACKROOMS = 1.0
+
+NOMBRES_MINIJUEGOS = {
+    "poker": "Mesa de Póker",
+    "tragamonedas": "Tragamonedas",
+    "ruleta_rusa": "Ruleta Rusa",
+    "ajedrez": "Mesa de Ajedrez",
+    "backrooms": "Backrooms",
+    "truco": "Mesa de Truco",
+    "carioca": "Mesa de Carioca",
+}
 
 pygame.init()
 pygame.key.set_repeat(400, 35)
@@ -63,6 +83,34 @@ sistema_sonido = SistemaSonidoPosicional(carpeta_audios="assets/sonidos")
 
 _CACHE_FUENTES_MAIN = {}
 _CACHE_HUD_SURFS = {}
+
+
+def iniciar_truco(superficie, volumen_sfx=0.85):
+    """Wrapper para ejecutar MinijuegoTruco dentro del flujo estándar de minijuegos."""
+    reloj_truco = pygame.time.Clock()
+    w, h = superficie.get_size()
+    truco = MinijuegoTruco(w, h, volumen_sfx=volumen_sfx)
+    truco.abrir()
+
+    corriendo = True
+    while corriendo and truco.activo:
+        reloj_truco.tick(60)
+        superficie.fill((7, 59, 26))
+        truco.draw(superficie)
+        pygame.display.update()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                corriendo = False
+                pygame.event.post(pygame.event.Event(pygame.QUIT))
+            else:
+                truco.manejar_evento(event)
+
+    if truco.pts_jugador >= truco.puntos_objetivo:
+        return "ganaste"
+    if truco.pts_bot >= truco.puntos_objetivo:
+        return "perdiste"
+    return "salio"
 
 
 def obtener_fuente_hd(tamano, bold=True, mono=True):
@@ -711,43 +759,61 @@ def dibujar_botones_minijuego(superficie, pos_mouse):
     superficie.blit(txt_salir, txt_salir.get_rect(center=btn_salir_rect.center))
 
 
-def ejecutar_minijuego(obj):
+def ejecutar_minijuego(obj_o_tipo, desde_debug=False):
     global objeto_actual, ventana, ignorar_esc_hasta, ultimo_saldo_verificado
     objeto_actual = None
     caja_dialogo.ocultar()
 
-    if obj.tipo_minijuego in ("poker", "tragamonedas", "ruleta_rusa"):
+    if isinstance(obj_o_tipo, str):
+        tipo_minijuego = obj_o_tipo
+        nombre_juego = NOMBRES_MINIJUEGOS.get(tipo_minijuego, tipo_minijuego.capitalize())
+    else:
+        tipo_minijuego = obj_o_tipo.tipo_minijuego
+        nombre_juego = obj_o_tipo.nombre
+
+    if not desde_debug and tipo_minijuego in ("poker", "tragamonedas", "ruleta_rusa"):
         if obtener_saldo() <= 0:
-            caja_dialogo.mostrar_mensaje(obj.nombre, "No te queda ni un peso ($0). ¡Quedaste en la ruina!")
+            caja_dialogo.mostrar_mensaje(nombre_juego, "No te queda ni un peso ($0). ¡Quedaste en la ruina!")
             return
 
     saldo_antes = obtener_saldo()
     sistema_sonido.pausar_todo(True)
     guardar_progreso_actual(mostrar_banner=False)
 
-    # Póker y Ajedrez usan 800x600; Backrooms abre en pantalla completa; Tragamonedas y Ruleta Rusa mantienen ventana.
+    # Póker, Ajedrez y Truco usan 800x600; Carioca usa >=1100x740; Backrooms abre en pantalla completa.
     cambio_ventana = False
-    if obj.tipo_minijuego in ("poker", "ajedrez"):
+    if tipo_minijuego in ("poker", "ajedrez", "truco"):
         if ventana.get_size() != (constantes.ancho_ventana, constantes.alto_ventana) or menu_ajustes.pantalla_completa:
             ventana = crear_ventana_hd((constantes.ancho_ventana, constantes.alto_ventana), pantalla_completa=False)
             cambio_ventana = True
-    elif obj.tipo_minijuego == "backrooms":
+    elif tipo_minijuego == "carioca":
+        w_act, h_act = ventana.get_size()
+        if w_act < 1100 or h_act < 740 or menu_ajustes.pantalla_completa:
+            w_car = min(max(1100, w_act), resolucion_max_monitor[0])
+            h_car = min(max(740, h_act), resolucion_max_monitor[1])
+            ventana = crear_ventana_hd((w_car, h_car), pantalla_completa=False)
+            cambio_ventana = True
+    elif tipo_minijuego == "backrooms":
         if not menu_ajustes.pantalla_completa:
             ventana = crear_ventana_hd(resolucion_max_monitor, pantalla_completa=True)
             cambio_ventana = True
 
     resultado = None
-    if obj.tipo_minijuego == "poker":
+    if tipo_minijuego == "poker":
         resultado = iniciar_poker(ventana)
-    elif obj.tipo_minijuego == "tragamonedas":
+    elif tipo_minijuego == "tragamonedas":
         resultado = iniciar_tragamonedas(ventana)
-    elif obj.tipo_minijuego == "ruleta_rusa":
+    elif tipo_minijuego == "ruleta_rusa":
         resultado = iniciar_ruleta_rusa(ventana)
-    elif obj.tipo_minijuego == "ajedrez":
+    elif tipo_minijuego == "ajedrez":
         resultado = iniciar_ajedrez(ventana, elo=1350)
-    elif obj.tipo_minijuego == "backrooms":
+    elif tipo_minijuego == "backrooms":
         resultado = iniciar_backrooms(ventana)
         sistema_logros.desbloquear("backrooms", volumen_sfx=menu_ajustes.vol_sfx)
+    elif tipo_minijuego == "truco":
+        resultado = iniciar_truco(ventana, volumen_sfx=menu_ajustes.vol_sfx)
+    elif tipo_minijuego == "carioca":
+        resultado = iniciar_carioca(ventana)
 
     if cambio_ventana:
         ventana = menu_ajustes.aplicar_pantalla()
@@ -787,14 +853,14 @@ def ejecutar_minijuego(obj):
     saldo_fmt = f"{saldo_actual:,}".replace(",", ".")
 
     if resultado == "ganaste":
-        caja_dialogo.mostrar_mensaje(obj.nombre, f"¡Ganaste! Ahora tienes ${saldo_fmt} en el bolsillo.")
+        caja_dialogo.mostrar_mensaje(nombre_juego, f"¡Ganaste! Ahora tienes ${saldo_fmt} en el bolsillo.")
     elif resultado == "perdiste":
         if saldo_actual <= 0:
-            caja_dialogo.mostrar_mensaje(obj.nombre, "Perdiste todo... te quedaste en $0.")
+            caja_dialogo.mostrar_mensaje(nombre_juego, "Perdiste todo... te quedaste en $0.")
         else:
-            caja_dialogo.mostrar_mensaje(obj.nombre, f"Perdiste esta vez. Te quedan ${saldo_fmt}.")
+            caja_dialogo.mostrar_mensaje(nombre_juego, f"Perdiste esta vez. Te quedan ${saldo_fmt}.")
     elif resultado == "empate":
-        caja_dialogo.mostrar_mensaje(obj.nombre, "Empate.")
+        caja_dialogo.mostrar_mensaje(nombre_juego, "Empate.")
 
 
 mover_arriba = mover_abajo = mover_derecha = mover_izquierda = False
@@ -893,7 +959,13 @@ while run:
     # 5. INDICADORES DEL MUNDO Y VOLCADO NÍTIDO A VENTANA HD
     dibujar_indicador_interaccion(lienzo, offset_x, offset_y, dentro_sala)
     if modo_plano:
-        dibujar_plano_debug(lienzo, offset_x, offset_y, [jugador] + obstaculos)
+        dibujar_plano_debug(
+            lienzo,
+            offset_x,
+            offset_y,
+            [jugador] + obstaculos,
+            pos_mouse_mundo=pantalla_a_mundo(pos_mouse_hd),
+        )
 
     saldo_actual_loop = obtener_saldo()
     flotantes_dinero.verificar_cambio_saldo(
@@ -907,6 +979,9 @@ while run:
     volcar_mundo_a_ventana()
 
     dibujar_hud_superior_izquierdo(ventana, pos_mouse_hd)
+
+    if modo_plano and not caja_dialogo.activo and not modal_abierto:
+        dibujar_menu_juegos_debug(ventana, pos_mouse_hd)
 
     aviso_vencimiento = sistema_prestamos.update(dt, jugador, pausado=modal_abierto)
     if aviso_vencimiento:
@@ -968,6 +1043,14 @@ while run:
             if sistema_logros.manejar_evento(event, pos_evento_hd):
                 if sistema_logros.abierto:
                     mover_arriba = mover_abajo = mover_derecha = mover_izquierda = False
+                continue
+
+        # Selector rápido de todos los minijuegos en modo Debug [G]
+        if modo_plano and not caja_dialogo.activo and not modal_abierto:
+            juego_debug = manejar_evento_debug(event, pos_evento_hd, ventana.get_width())
+            if juego_debug is not None:
+                mover_arriba = mover_abajo = mover_derecha = mover_izquierda = False
+                ejecutar_minijuego(juego_debug, desde_debug=True)
                 continue
 
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:

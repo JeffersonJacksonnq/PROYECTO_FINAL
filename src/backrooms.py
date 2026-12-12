@@ -31,10 +31,11 @@ SUB_RES = 4                 # Sub-muestreo 4x4 por baldosa para lightmap suave
 RADIO_CHUNKS_ACTIVOS = 2    # Mantiene cargados 5x5 chunks alrededor del jugador
 CHUNK_ORIGEN = 500_000      # Coordenada inicial segura para caminar infinito
 
-RENDER_W = 560              # Resolución interna del raycaster
-RENDER_H = 350
+RENDER_W = 480              # Resolución interna del raycaster (16:10)
+RENDER_H = 300
 FOV_SCALE = 0.74            # Campo de visión (~73 grados)
 MAX_DIST = 21.0             # Distancia máxima de visión antes de oscuridad total
+MAX_PASOS_DDA = 28          # Suficiente para cubrir MAX_DIST=21 en diagonal
 
 VEL_CAMINAR = 3.6           # Unidades (baldosas) por segundo
 VEL_CORRER = 6.0
@@ -50,13 +51,13 @@ RADIO_JUGADOR = 0.26
 def _sintetizar_zumbido_fluorescente():
     try:
         if not pygame.mixer.get_init():
-            pygame.mixer.pre_init(frequency=44100, size=-16, channels=2, buffer=512)
+            pygame.mixer.pre_init(frequency=22050, size=-16, channels=2, buffer=512)
             pygame.mixer.init()
         freq, _, canales = pygame.mixer.get_init()
 
         dur = 2.0
         n = int(freq * dur)
-        t = np.arange(n) / freq
+        t = np.arange(n, dtype=np.float32) / freq
         hum = (
             np.sin(2 * np.pi * 60.0 * t) * 0.44
             + np.sin(2 * np.pi * 120.0 * t) * 0.36
@@ -407,7 +408,7 @@ class MundoBackrooms3D:
                     "encendida": True,
                     "fase": float(rng.uniform(0.0, 6.28)),
                     "vel": float(rng.uniform(10.0, 19.0)),
-                    "patch_luz": None,
+                    "patch_data": None,
                 })
 
         # ── Mobiliario y props 3D en el chunk ─────────────────────────
@@ -496,6 +497,7 @@ class MundoBackrooms3D:
             "grid": grid,
             "luces": luces,
             "props": props,
+            "luces_cacheadas": False,
         }
         self.chunks[(cx, cy)] = datos
         return datos
@@ -507,15 +509,17 @@ class MundoBackrooms3D:
         return ch
 
     @staticmethod
-    def _calcular_campo_luz_ocluido(grid_54, lx_local, ly_local, radio=7.8):
+    def _calcular_patch_luz_local(grid_54, tx, ty, radio=7.8):
         """
-        Calcula la contribución de una luminaria en una sub-grilla 4x4 por baldosa
-        (216x216) trazando oclusión contra muros y suavizando los bordes de sombra
-        para eliminar por completo los artefactos cuadrados.
+        Precalcula el parche compacto de oclusión (~66x66 sub-texels) de una luminaria
+        en su vecindario 3x3 una sola vez para evitar cálculos de 216x216 repetidos.
         """
+        N = CHUNK_TILES
         G = grid_54.shape[0]        # 54
         L = G * SUB_RES             # 216
-        campo = np.zeros((L, L), dtype=np.float32)
+
+        lx_local = N + tx + 0.5
+        ly_local = N + ty + 0.5
 
         r_sub = int(math.ceil(radio * SUB_RES)) + 2
         cx_sub = int(lx_local * SUB_RES)
@@ -534,10 +538,7 @@ class MundoBackrooms3D:
         dy = ys - ly_local
         dist = np.hypot(dx, dy)
         en_rango = dist < radio
-        if not np.any(en_rango):
-            return campo
 
-        # Muestreo a lo largo del rayo luz -> punto para detectar muros
         vis = en_rango.copy()
         for t in (0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.68, 0.76, 0.84, 0.90, 0.96):
             mx = np.clip((lx_local + dx * t).astype(np.int32), 0, G - 1)
@@ -548,7 +549,6 @@ class MundoBackrooms3D:
         intensidad = (u * u * (3.0 - 2.0 * u)) * 1.18
         sub_patch = np.where(vis, intensidad, 0.0)
 
-        # 2 pasadas de suavizado 3x3 local para penumbras redondeadas y orgánicas
         for _ in range(2):
             pad = np.pad(sub_patch, 1, mode="edge")
             sub_patch = (
@@ -557,8 +557,42 @@ class MundoBackrooms3D:
                 + (pad[:-2, :-2] + pad[:-2, 2:] + pad[2:, :-2] + pad[2:, 2:])
             ) * (1.0 / 16.0)
 
-        campo[y0:y1, x0:x1] = sub_patch
-        return campo
+        off_sx = x0 - N * SUB_RES
+        off_sy = y0 - N * SUB_RES
+        return np.ascontiguousarray(sub_patch, dtype=np.float32), off_sx, off_sy
+
+    def _asegurar_luces_chunk(self, cx, cy):
+        ch = self.obtener_chunk(cx, cy)
+        if ch["luces_cacheadas"]:
+            return
+        N = CHUNK_TILES
+        grid_54 = np.zeros((N * 3, N * 3), dtype=np.uint8)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                c_vec = self.obtener_chunk(cx + dx, cy + dy)
+                grid_54[(dy + 1) * N:(dy + 2) * N, (dx + 1) * N:(dx + 2) * N] = c_vec["grid"]
+
+        for luz in ch["luces"]:
+            if luz["patch_data"] is None:
+                luz["patch_data"] = self._calcular_patch_luz_local(grid_54, luz["tx"], luz["ty"], radio=7.8)
+        ch["luces_cacheadas"] = True
+
+    @staticmethod
+    def _acumular_patch(lightmap, patch_data, ch_cx, ch_cy, cx_c, cy_c):
+        patch, off_sx, off_sy = patch_data
+        ph, pw = patch.shape
+        L = lightmap.shape[0]
+        base_x = (ch_cx - (cx_c - 1)) * CHUNK_TILES * SUB_RES + off_sx
+        base_y = (ch_cy - (cy_c - 1)) * CHUNK_TILES * SUB_RES + off_sy
+
+        dx0 = max(0, base_x)
+        dy0 = max(0, base_y)
+        dx1 = min(L, base_x + pw)
+        dy1 = min(L, base_y + ph)
+        if dx0 < dx1 and dy0 < dy1:
+            px0 = dx0 - base_x
+            py0 = dy0 - base_y
+            lightmap[dy0:dy1, dx0:dx1] += patch[py0:py0 + (dy1 - dy0), px0:px0 + (dx1 - dx0)]
 
     def actualizar_ventana(self, px, py):
         cx_c = int(math.floor(px / CHUNK_TILES))
@@ -583,53 +617,50 @@ class MundoBackrooms3D:
         origin_ty = (cy_c - 1) * N
 
         grid_54 = np.zeros((G, G), dtype=np.uint8)
-        luces_vecinas = []
-        props_vecinos = []
-
-        for dy in (-1, 0, 1):
-            for dx in (-1, 0, 1):
-                ch = self.obtener_chunk(cx_c + dx, cy_c + dy)
-                gx = (dx + 1) * N
-                gy = (dy + 1) * N
-                grid_54[gy:gy + N, gx:gx + N] = ch["grid"]
-                luces_vecinas.extend(ch["luces"])
-                props_vecinos.extend(ch["props"])
-
         lightmap_estatico = np.full((L, L), 0.14, dtype=np.float32)
+        luces_vecinas = []
         luces_parpadeantes = []
-        ceil_lamp_grid = np.zeros((G, G), dtype=np.uint8)
+        props_vecinos = []
+        ceil_lamp_base = np.zeros((G, G), dtype=np.uint8)
 
         rng_dust = np.random.default_rng((cx_c * 928371) ^ (cy_c * 123791) ^ self.semilla)
         dust_list = []
 
-        for idx_l, luz in enumerate(luces_vecinas):
-            lx_loc = luz["wx"] - origin_tx
-            ly_loc = luz["wy"] - origin_ty
-            tx_loc = int(math.floor(lx_loc))
-            ty_loc = int(math.floor(ly_loc))
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                ch_cx = cx_c + dx
+                ch_cy = cy_c + dy
+                self._asegurar_luces_chunk(ch_cx, ch_cy)
+                ch = self.obtener_chunk(ch_cx, ch_cy)
 
-            if luz["patch_luz"] is None or luz.get("_origin") != (origin_tx, origin_ty):
-                luz["patch_luz"] = self._calcular_campo_luz_ocluido(grid_54, lx_loc, ly_loc, radio=7.8)
-                luz["_origin"] = (origin_tx, origin_ty)
+                gx = (dx + 1) * N
+                gy = (dy + 1) * N
+                grid_54[gy:gy + N, gx:gx + N] = ch["grid"]
+                props_vecinos.extend(ch["props"])
 
-            if luz["parpadea"]:
-                luces_parpadeantes.append((idx_l, luz, tx_loc, ty_loc))
-            else:
-                lightmap_estatico += luz["patch_luz"]
-                if 0 <= tx_loc < G and 0 <= ty_loc < G:
-                    ceil_lamp_grid[ty_loc, tx_loc] = 1
+                for luz in ch["luces"]:
+                    idx_l = len(luces_vecinas)
+                    luces_vecinas.append(luz)
+                    tx_loc = gx + luz["tx"]
+                    ty_loc = gy + luz["ty"]
 
-            for _ in range(14):
-                ang = float(rng_dust.uniform(0.0, math.tau))
-                rad = float(math.sqrt(rng_dust.random()) * 1.15)
-                dust_list.append({
-                    "luz_idx": idx_l,
-                    "bx": luz["wx"] + math.cos(ang) * rad,
-                    "by": luz["wy"] + math.sin(ang) * rad,
-                    "bz": float(rng_dust.uniform(-0.44, 0.42)),
-                    "fase": float(rng_dust.uniform(0.0, math.tau)),
-                    "radio_orb": float(rng_dust.uniform(0.04, 0.14)),
-                })
+                    if luz["parpadea"]:
+                        luces_parpadeantes.append((luz, tx_loc, ty_loc, ch_cx, ch_cy))
+                    else:
+                        self._acumular_patch(lightmap_estatico, luz["patch_data"], ch_cx, ch_cy, cx_c, cy_c)
+                        ceil_lamp_base[ty_loc, tx_loc] = 1
+
+                    for _ in range(14):
+                        ang = float(rng_dust.uniform(0.0, math.tau))
+                        rad = float(math.sqrt(rng_dust.random()) * 1.15)
+                        dust_list.append({
+                            "luz_idx": idx_l,
+                            "bx": luz["wx"] + math.cos(ang) * rad,
+                            "by": luz["wy"] + math.sin(ang) * rad,
+                            "bz": float(rng_dust.uniform(-0.44, 0.42)),
+                            "fase": float(rng_dust.uniform(0.0, math.tau)),
+                            "radio_orb": float(rng_dust.uniform(0.04, 0.14)),
+                        })
 
         self.ventana_actual = {
             "centro": (cx_c, cy_c),
@@ -639,7 +670,7 @@ class MundoBackrooms3D:
             "lightmap_estatico": lightmap_estatico,
             "luces_vecinas": luces_vecinas,
             "luces_parpadeantes": luces_parpadeantes,
-            "ceil_lamp_grid": ceil_lamp_grid,
+            "ceil_lamp_base": ceil_lamp_base,
             "props": props_vecinos,
             "dust": dust_list,
         }
@@ -658,13 +689,15 @@ class MotorRaycasting3D:
         self.ceiling = atlas["ceiling"]
         self.sprites = atlas["sprites"]
 
-        self.frame_buf = np.zeros((height, width, 3), dtype=np.float32)
+        # Buffer en layout nativo de Pygame (W, H, 3) para evitar np.transpose por frame
+        self.frame_buf = np.zeros((width, height, 3), dtype=np.float32)
+        self.surf_3d = pygame.Surface((width, height))
         self.z_buffer = np.zeros(width, dtype=np.float32)
 
         self.cam_x = 2.0 * np.arange(width, dtype=np.float32) / width - 1.0
-        self.t_col = (np.arange(width, dtype=np.float32) / width)[None, :]
-        self.ys_col = np.arange(height, dtype=np.int32)[:, None]
-        self.ys_float = np.arange(height, dtype=np.float32)[:, None]
+        self.t_col = (np.arange(width, dtype=np.float32) / width)[:, None]
+        self.ys_col = np.arange(height, dtype=np.int32)[None, :]
+        self.ys_float = np.arange(height, dtype=np.float32)[None, :]
 
     @staticmethod
     def _muestrear_luz_bilineal(lightmap, wx, wy):
@@ -716,16 +749,14 @@ class MotorRaycasting3D:
         ray_dir_y1 = dir_y + plane_y
 
         p = np.abs(self.ys_float - horizon)
-        p_safe = np.maximum(p, 0.5)
-        row_dist = (0.5 * H) / p_safe  # (H, 1)
+        row_dist = (0.5 * H) / np.maximum(p, 0.5)  # (1, H)
 
-        filas_vis = (row_dist[:, 0] < MAX_DIST) & (p[:, 0] >= 0.5)
+        filas_vis = (row_dist[0, :] < MAX_DIST) & (p[0, :] >= 0.5)
         idx_filas = np.nonzero(filas_vis)[0]
 
         if idx_filas.size > 0:
-            rd_sub = row_dist[idx_filas]  # (R, 1)
-            ys_sub = self.ys_float[idx_filas, 0]
-            is_floor_sub = ys_sub > horizon
+            rd_sub = row_dist[:, idx_filas]  # (1, R)
+            is_floor_sub = self.ys_float[0, idx_filas] > horizon
 
             wx = lx + rd_sub * (ray_dir_x0 + self.t_col * (ray_dir_x1 - ray_dir_x0))
             wy = ly + rd_sub * (ray_dir_y0 + self.t_col * (ray_dir_y1 - ray_dir_y0))
@@ -747,25 +778,25 @@ class MotorRaycasting3D:
             # Filas de piso (alfombra)
             f_rows = idx_filas[is_floor_sub]
             if f_rows.size > 0:
-                tx_f = tx[is_floor_sub]
-                ty_f = ty[is_floor_sub]
-                cx_f = cell_x[is_floor_sub]
-                cy_f = cell_y[is_floor_sub]
+                tx_f = tx[:, is_floor_sub]
+                ty_f = ty[:, is_floor_sub]
+                cx_f = cell_x[:, is_floor_sub]
+                cy_f = cell_y[:, is_floor_sub]
                 var_f = ((cx_f * 73856093) ^ (cy_f * 19349663)) & 3
-                fb[f_rows] = self.floors[var_f, ty_f, tx_f] * shade[is_floor_sub]
+                fb[:, f_rows] = self.floors[var_f, ty_f, tx_f] * shade[:, is_floor_sub]
 
             # Filas de techo (cielo raso + luminarias fluorescentes)
             c_rows = idx_filas[~is_floor_sub]
             if c_rows.size > 0:
-                tx_c = tx[~is_floor_sub]
-                ty_c = ty[~is_floor_sub]
-                cx_c = np.clip(cell_x[~is_floor_sub], 0, G - 1)
-                cy_c = np.clip(cell_y[~is_floor_sub], 0, G - 1)
-                u_c = u[~is_floor_sub]
-                v_c = v[~is_floor_sub]
-                fog_c = np.broadcast_to(fog[~is_floor_sub], u_c.shape)
+                tx_c = tx[:, ~is_floor_sub]
+                ty_c = ty[:, ~is_floor_sub]
+                cx_c = np.clip(cell_x[:, ~is_floor_sub], 0, G - 1)
+                cy_c = np.clip(cell_y[:, ~is_floor_sub], 0, G - 1)
+                u_c = u[:, ~is_floor_sub]
+                v_c = v[:, ~is_floor_sub]
+                fog_c = np.broadcast_to(fog[:, ~is_floor_sub], u_c.shape)
 
-                col_techo = self.ceiling[ty_c, tx_c] * shade[~is_floor_sub]
+                col_techo = self.ceiling[ty_c, tx_c] * shade[:, ~is_floor_sub]
 
                 lamp_st = ceil_lamp_grid[cy_c, cx_c]
                 en_caja = (lamp_st > 0) & (u_c > 0.14) & (u_c < 0.86) & (v_c > 0.28) & (v_c < 0.72)
@@ -789,7 +820,7 @@ class MotorRaycasting3D:
                     if np.any(apa_mask):
                         col_techo[apa_mask] = np.array([48.0, 50.0, 44.0]) * fog_c[apa_mask][:, None]
 
-                fb[c_rows] = col_techo
+                fb[:, c_rows] = col_techo
 
         # ── 2. RAYCASTING DDA DE PAREDES (VECTORIZADO POR COLUMNAS) ───
         ray_dir_x = dir_x + plane_x * self.cam_x
@@ -817,7 +848,7 @@ class MotorRaycasting3D:
         side = np.zeros(W, dtype=np.int32)
         wall_type = np.ones(W, dtype=np.uint8)
 
-        for _ in range(38):
+        for _ in range(MAX_PASOS_DDA):
             if np.all(hit):
                 break
             active = ~hit
@@ -873,13 +904,13 @@ class MotorRaycasting3D:
         draw_start = np.floor(horizon - line_height * 0.5).astype(np.int32)
         draw_end = np.ceil(horizon + line_height * 0.5).astype(np.int32)
 
-        wall_mask = (self.ys_col >= draw_start[None, :]) & (self.ys_col < draw_end[None, :])
-        v_frac = (self.ys_col - draw_start[None, :]) / np.maximum(line_height[None, :], 1.0)
+        wall_mask = (self.ys_col >= draw_start[:, None]) & (self.ys_col < draw_end[:, None])
+        v_frac = (self.ys_col - draw_start[:, None]) / np.maximum(line_height[:, None], 1.0)
         tex_y = np.clip((v_frac * TEX_SIZE).astype(np.int32), 0, TEX_SIZE - 1)
 
-        wt_2d = np.broadcast_to(wall_type[None, :], (H, W))
-        tx_2d = np.broadcast_to(tex_x[None, :], (H, W))
-        wall_pixels = self.walls[wt_2d, tex_y, tx_2d] * col_shade[None, :, None]
+        wt_2d = np.broadcast_to(wall_type[:, None], (W, H))
+        tx_2d = np.broadcast_to(tex_x[:, None], (W, H))
+        wall_pixels = self.walls[wt_2d, tex_y, tx_2d] * col_shade[:, None, None]
         fb[wall_mask] = wall_pixels[wall_mask]
 
         # ── 3. BILLBOARD SPRITES 3D (MOBILIARIO Y LETREROS) ───────────
@@ -936,7 +967,7 @@ class MotorRaycasting3D:
             tx_s = np.clip(((cols - x0) * sw // max(1, spr_w)), 0, sw - 1)
             ty_s = np.clip(((rows - y0) * sh // max(1, spr_h)), 0, sh - 1)
 
-            patch = spr_rgba[ty_s[:, None], tx_s[None, :]]
+            patch = spr_rgba[ty_s[None, :], tx_s[:, None]]
             alpha_mask = patch[:, :, 3] > 128
             if not np.any(alpha_mask):
                 continue
@@ -956,9 +987,9 @@ class MotorRaycasting3D:
                 shade_s = min(1.35, max(0.03, lum_s * fog_s))
 
             rgb_patch = patch[:, :, :3].astype(np.float32) * shade_s
-            destino = fb[rows[:, None], cols[None, :]]
+            destino = fb[cols[:, None], rows[None, :]]
             destino[alpha_mask] = rgb_patch[alpha_mask]
-            fb[rows[:, None], cols[None, :]] = destino
+            fb[cols[:, None], rows[None, :]] = destino
 
         # ── 4. MOTAS DE POLVO EN 3D BAJO LOS FAROLES ACTIVOS ──────────
         luces_vecinas = ventana_mundo["luces_vecinas"]
@@ -991,12 +1022,13 @@ class MotorRaycasting3D:
             tam = 2 if trans_y < 3.4 else 1
             x_end = min(W, sx + tam)
             y_end = min(H, sy + tam)
-            fb[sy:y_end, sx:x_end, 0] = np.minimum(255.0, fb[sy:y_end, sx:x_end, 0] + brillo)
-            fb[sy:y_end, sx:x_end, 1] = np.minimum(255.0, fb[sy:y_end, sx:x_end, 1] + brillo * 0.96)
-            fb[sy:y_end, sx:x_end, 2] = np.minimum(255.0, fb[sy:y_end, sx:x_end, 2] + brillo * 0.72)
+            fb[sx:x_end, sy:y_end, 0] = np.minimum(255.0, fb[sx:x_end, sy:y_end, 0] + brillo)
+            fb[sx:x_end, sy:y_end, 1] = np.minimum(255.0, fb[sx:x_end, sy:y_end, 1] + brillo * 0.96)
+            fb[sx:x_end, sy:y_end, 2] = np.minimum(255.0, fb[sx:x_end, sy:y_end, 2] + brillo * 0.72)
 
         arr_u8 = np.clip(fb, 0, 255).astype(np.uint8)
-        return pygame.surfarray.make_surface(np.transpose(arr_u8, (1, 0, 2)))
+        pygame.surfarray.blit_array(self.surf_3d, arr_u8)
+        return self.surf_3d
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -1208,14 +1240,16 @@ def iniciar_backrooms(ventana, semilla=None):
 
             # ── Actualizar estado de las pocas luces parpadeantes ──────
             lightmap_actual = ventana_mundo["lightmap_estatico"]
-            ceil_lamp_grid = ventana_mundo["ceil_lamp_grid"]
+            ceil_lamp_grid = ventana_mundo["ceil_lamp_base"]
             luces_parp = ventana_mundo["luces_parpadeantes"]
 
             if luces_parp:
                 lightmap_actual = lightmap_actual.copy()
+                ceil_lamp_grid = ceil_lamp_grid.copy()
+                cx_c, cy_c = ventana_mundo["centro"]
                 min_dist_parp = 9999.0
 
-                for _, luz, tx_loc, ty_loc in luces_parp:
+                for luz, tx_loc, ty_loc, ch_cx, ch_cy in luces_parp:
                     onda = (
                         math.sin(t_seg * luz["vel"] + luz["fase"])
                         + 0.55 * math.sin(t_seg * 37.0 + luz["fase"] * 1.7)
@@ -1228,7 +1262,9 @@ def iniciar_backrooms(ventana, semilla=None):
                         ceil_lamp_grid[ty_loc, tx_loc] = 1 if enc else 2
 
                     if enc:
-                        lightmap_actual += luz["patch_luz"]
+                        MundoBackrooms3D._acumular_patch(
+                            lightmap_actual, luz["patch_data"], ch_cx, ch_cy, cx_c, cy_c
+                        )
 
                     d = math.hypot(luz["wx"] - px, luz["wy"] - py)
                     if d < min_dist_parp:
@@ -1256,7 +1292,7 @@ def iniciar_backrooms(ventana, semilla=None):
             if (w_pant, h_pant) == (RENDER_W, RENDER_H):
                 ventana.blit(surf_3d, (0, 0))
             else:
-                ventana.blit(pygame.transform.scale(surf_3d, (w_pant, h_pant)), (0, 0))
+                pygame.transform.scale(surf_3d, (w_pant, h_pant), ventana)
 
             # ── Punto central sutil y aviso al acercarse a la puerta ──
             cx_pant, cy_pant = w_pant // 2, h_pant // 2
