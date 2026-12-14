@@ -53,7 +53,7 @@ class SistemaParticulas:
         self._sx = np.array(px, dtype=np.float32)
         self._sy = np.array(py, dtype=np.float32)
         self._lim = np.array([l.radio * 0.85 for l in luces], dtype=np.float32)
-        self._on = np.ones(n, dtype=np.float32)
+        self._fuente_vis = np.ones(n, dtype=bool)
         self._src = np.repeat(np.arange(n, dtype=np.int32), pf)
 
         self._x = np.zeros(total, dtype=np.float32)
@@ -132,13 +132,27 @@ class SistemaParticulas:
         escala_dt = max(0.1, min(3.0, dt / (1000.0 / 60.0)))
         self._paso(escala_dt)
 
-        for i in range(self._n):
-            self._on[i] = 1.0 if getattr(self._luces[i], "encendida", True) else 0.0
-
         aw, ah = ventana.get_size()
+        fvis = self._fuente_vis
+        hay_vis = False
+        for i in range(self._n):
+            if not getattr(self._luces[i], "encendida", True):
+                fvis[i] = False
+                continue
+            lim = self._lim[i] + 4.0
+            sx_f = self._sx[i] - offset_x
+            sy_f = self._sy[i] - offset_y
+            ok = (-lim < sx_f < aw + lim) and (-lim < sy_f < ah + lim)
+            fvis[i] = ok
+            if ok:
+                hay_vis = True
+
+        if not hay_vis:
+            return
+
         sx = self._x - offset_x
         sy = self._y - offset_y
-        vis = (self._on[self._src] > 0.0) & (sx > -4.0) & (sx < aw + 4.0) & (sy > -4.0) & (sy < ah + 4.0)
+        vis = fvis[self._src] & (sx > -4.0) & (sx < aw + 4.0) & (sy > -4.0) & (sy < ah + 4.0)
         idx = np.nonzero(vis)[0]
         if idx.size == 0:
             return
@@ -150,6 +164,8 @@ class SistemaParticulas:
         ls = self._niv[idx].tolist()
         sprites = self._sprites
         add = pygame.BLEND_ADD
-        blit = ventana.blit
-        for x, y, s, t, l in zip(xs, ys, ss, ts, ls):
-            blit(sprites[s][t][l], (x, y), special_flags=add)
+
+        ventana.blits(
+            [(sprites[s][t][l], (x, y), None, add) for x, y, s, t, l in zip(xs, ys, ss, ts, ls)],
+            doreturn=False,
+        )

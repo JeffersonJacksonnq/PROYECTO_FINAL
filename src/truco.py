@@ -3,31 +3,365 @@ import os
 import random
 import pygame
 
-try:
-    from src.estilo_casino import (
-        PALETA,
-        GestorTextosFlotantes,
-        dibujar_marco_grupo,
-        dibujar_boton_casino,
-        obtener_sprite_dorso,
-        obtener_sprite_carta_vacia,
-    )
-except ImportError:
-    from estilo_casino import (
-        PALETA,
-        GestorTextosFlotantes,
-        dibujar_marco_grupo,
-        dibujar_boton_casino,
-        obtener_sprite_dorso,
-        obtener_sprite_carta_vacia,
-    )
+
+# =====================================================================
+# PALETA ARTESANAL EN MADERA Y HERENCIA ARGENTINA (SIN ESTILO CASINO)
+# =====================================================================
+MADERA = {
+    "habitacion": (26, 16, 10),
+    "nogal_oscuro": (44, 25, 14),
+    "nogal": (66, 39, 22),
+    "roble_claro": (134, 84, 46),
+    "roble_medio": (108, 64, 34),
+    "caoba": (86, 44, 26),
+    "ranura": (52, 30, 17),
+    "bronce": (198, 156, 88),
+    "bronce_suave": (146, 112, 62),
+    "bronce_brillo": (235, 198, 126),
+    "crema": (246, 238, 222),
+    "crema_suave": (212, 198, 174),
+    "mate_verde": (48, 116, 70),
+    "mate_hover": (62, 142, 86),
+    "mate_texto": (146, 228, 166),
+    "vino_rojo": (138, 46, 42),
+    "vino_hover": (168, 58, 52),
+    "vino_texto": (245, 142, 134),
+    "celeste_arg": (116, 172, 223),
+    "sol_arg": (246, 180, 14),
+    "sombra": (18, 10, 5),
+}
+
+_CACHE_DORSOS_ARG = {}
+_CACHE_TEXTURAS_MADERA = {}
+_CACHE_RANURAS = {}
 
 
+def _cargar_fuente(tamano, bold=True, serif=False):
+    familia = (
+        "Georgia,Palatino,DejaVu Serif,Liberation Serif,Times New Roman"
+        if serif
+        else "Inter,Ubuntu,DejaVu Sans,Liberation Sans,Helvetica Neue,Arial"
+    )
+    return pygame.font.SysFont(familia, max(8, int(tamano)), bold=bold)
+
+
+class GestorTextosFlotantes:
+    """Textos flotantes cálidos para avisos de puntos en el anotador."""
+
+    def __init__(self):
+        self.items = []
+        self._tamano_actual = 15
+        self.fuente = _cargar_fuente(15, bold=True, serif=False)
+
+    def set_tamano(self, tamano):
+        tamano = max(10, int(tamano))
+        if tamano != self._tamano_actual:
+            self._tamano_actual = tamano
+            self.fuente = _cargar_fuente(tamano, bold=True, serif=False)
+
+    def agregar(self, texto, x, y, color=None):
+        self.items.append({
+            "texto": texto,
+            "x": float(x),
+            "y": float(y),
+            "color": color or MADERA["bronce_brillo"],
+            "t0": pygame.time.get_ticks(),
+            "dur": 1300,
+        })
+
+    def draw(self, surface, px_fn, py_fn, ps_fn):
+        ahora = pygame.time.get_ticks()
+        activos = []
+        off_sombra_x = max(1, ps_fn(1))
+        off_sombra_y = max(1, ps_fn(2))
+
+        for it in self.items:
+            dt = ahora - it["t0"]
+            if dt >= it["dur"]:
+                continue
+            t = dt / float(it["dur"])
+            ease = 1.0 - (1.0 - t) ** 3
+            alfa = int(255 * (1.0 - t * t))
+            cx = px_fn(it["x"])
+            cy = py_fn(it["y"] - 28.0 * ease)
+
+            sombra = self.fuente.render(it["texto"], True, MADERA["sombra"])
+            lbl = self.fuente.render(it["texto"], True, it["color"])
+            sombra.set_alpha(alfa)
+            lbl.set_alpha(alfa)
+
+            rect = lbl.get_rect(center=(cx, cy))
+            surface.blit(sombra, rect.move(off_sombra_x, off_sombra_y).topleft)
+            surface.blit(lbl, rect.topleft)
+            activos.append(it)
+        self.items = activos
+
+
+def _obtener_textura_tablero(ancho, alto):
+    """Genera una textura procedural de tablones de madera a resolución nativa."""
+    ancho = max(16, int(ancho))
+    alto = max(16, int(alto))
+    clave = (ancho, alto)
+    if clave in _CACHE_TEXTURAS_MADERA:
+        return _CACHE_TEXTURAS_MADERA[clave]
+
+    surf = pygame.Surface((ancho, alto)).convert()
+    surf.fill(MADERA["roble_medio"])
+
+    rng = random.Random(1810)
+    num_tablones = 7
+    alto_tablon = alto / float(num_tablones)
+    paso_x = max(8, ancho // 64)
+
+    for idx in range(num_tablones):
+        y0 = int(round(idx * alto_tablon))
+        y1 = int(round((idx + 1) * alto_tablon))
+        h_t = max(1, y1 - y0)
+
+        delta = rng.randint(-10, 12)
+        base_r = max(40, min(180, MADERA["roble_medio"][0] + delta))
+        base_g = max(25, min(130, MADERA["roble_medio"][1] + int(delta * 0.65)))
+        base_b = max(12, min(80, MADERA["roble_medio"][2] + int(delta * 0.4)))
+        pygame.draw.rect(surf, (base_r, base_g, base_b), (0, y0, ancho, h_t))
+
+        fase = rng.uniform(0, math.tau)
+        freq = rng.uniform(0.008, 0.016) * (750.0 / max(200.0, float(ancho)))
+        amp = rng.uniform(1.8, 3.8) * (alto / 550.0)
+        for v in range(6):
+            vy_base = y0 + int((v + 0.5) * (h_t / 6.0))
+            tono_v = rng.choice([-9, -6, 6, 9])
+            col_v = (
+                max(25, min(195, base_r + tono_v)),
+                max(15, min(145, base_g + int(tono_v * 0.65))),
+                max(8, min(95, base_b + int(tono_v * 0.4))),
+            )
+            puntos = []
+            for x in range(0, ancho + paso_x, paso_x):
+                oy = math.sin(x * freq + fase + v * 0.9) * amp
+                puntos.append((x, int(vy_base + oy)))
+            if len(puntos) >= 2:
+                pygame.draw.lines(surf, col_v, False, puntos, max(1, ancho // 760))
+
+        if idx > 0:
+            grosor_junta = max(2, alto // 280)
+            pygame.draw.line(surf, (48, 27, 14), (0, y0), (ancho, y0), grosor_junta)
+            pygame.draw.line(surf, (152, 98, 56), (0, y0 + grosor_junta), (ancho, y0 + grosor_junta), 1)
+
+    vineta = pygame.Surface((ancho, alto), pygame.SRCALPHA)
+    cx, cy = ancho * 0.5, alto * 0.48
+    max_d = math.hypot(cx, cy)
+    pasos = 18
+    for i in range(pasos, 0, -1):
+        frac = i / float(pasos)
+        alfa = int((frac ** 2.2) * 88)
+        rx = int(cx * (1.08 - 0.35 * (1.0 - frac)))
+        ry = int(cy * (1.08 - 0.35 * (1.0 - frac)))
+        rect_v = pygame.Rect(0, 0, rx * 2, ry * 2)
+        rect_v.center = (int(cx), int(cy))
+        pygame.draw.ellipse(vineta, (18, 9, 4, alfa), rect_v, width=max(8, int(max_d / pasos)))
+
+    surf.blit(vineta, (0, 0))
+    if len(_CACHE_TEXTURAS_MADERA) > 6:
+        _CACHE_TEXTURAS_MADERA.clear()
+    _CACHE_TEXTURAS_MADERA[clave] = surf
+    return surf
+
+
+def _obtener_dorso_argentina(ancho, alto):
+    """Renderiza y cachea el dorso de carta con la bandera argentina a resolución nativa."""
+    ancho = max(8, int(ancho))
+    alto = max(8, int(alto))
+    clave = (ancho, alto)
+    if clave in _CACHE_DORSOS_ARG:
+        return _CACHE_DORSOS_ARG[clave]
+
+    surf = pygame.Surface((ancho, alto), pygame.SRCALPHA)
+    radio = max(4, min(14, ancho // 9))
+
+    pygame.draw.rect(surf, MADERA["crema"], (0, 0, ancho, alto), border_radius=radio)
+
+    margen = max(3, min(8, ancho // 14))
+    inner = pygame.Rect(margen, margen, ancho - margen * 2, alto - margen * 2)
+
+    if inner.width > 4 and inner.height > 6:
+        bandera = pygame.Surface(inner.size, pygame.SRCALPHA)
+        bw, bh = inner.size
+        h_franja = bh / 3.0
+
+        pygame.draw.rect(bandera, MADERA["celeste_arg"], (0, 0, bw, int(math.ceil(h_franja))))
+        pygame.draw.rect(bandera, (250, 250, 252), (0, int(h_franja), bw, int(math.ceil(h_franja))))
+        pygame.draw.rect(bandera, MADERA["celeste_arg"], (0, int(h_franja * 2), bw, bh - int(h_franja * 2)))
+
+        pygame.draw.line(bandera, (94, 146, 196), (0, int(h_franja)), (bw, int(h_franja)), 1)
+        pygame.draw.line(bandera, (94, 146, 196), (0, int(h_franja * 2)), (bw, int(h_franja * 2)), 1)
+
+        cx, cy = bw // 2, bh // 2
+        r_sol = max(3, int(min(bw, bh) * 0.13))
+        r_rayo_largo = max(r_sol + 2, int(r_sol * 1.95))
+        r_rayo_corto = max(r_sol + 1, int(r_sol * 1.55))
+
+        for i in range(16):
+            ang = (i * math.tau) / 16.0
+            r_ext = r_rayo_largo if i % 2 == 0 else r_rayo_corto
+            x1 = cx + math.cos(ang) * (r_sol * 0.85)
+            y1 = cy + math.sin(ang) * (r_sol * 0.85)
+            x2 = cx + math.cos(ang) * r_ext
+            y2 = cy + math.sin(ang) * r_ext
+            pygame.draw.line(bandera, (206, 138, 12), (x1, y1), (x2, y2), max(1, ancho // 36))
+
+        pygame.draw.circle(bandera, MADERA["sol_arg"], (cx, cy), r_sol)
+        pygame.draw.circle(bandera, (196, 128, 10), (cx, cy), r_sol, 1)
+
+        mask = pygame.Surface(inner.size, pygame.SRCALPHA)
+        pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(), border_radius=max(2, radio - 2))
+        bandera.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+        surf.blit(bandera, inner.topleft)
+
+        pygame.draw.rect(surf, MADERA["bronce"], inner, 1, border_radius=max(2, radio - 2))
+
+    pygame.draw.rect(surf, MADERA["nogal_oscuro"], (0, 0, ancho, alto), 1, border_radius=radio)
+
+    if len(_CACHE_DORSOS_ARG) > 32:
+        _CACHE_DORSOS_ARG.clear()
+    _CACHE_DORSOS_ARG[clave] = surf
+    return surf
+
+
+def _obtener_ranura_madera(ancho, alto):
+    """Ranura hundida de madera oscura para apoyar las cartas de cada baza."""
+    ancho = max(12, int(ancho))
+    alto = max(12, int(alto))
+    clave = (ancho, alto)
+    if clave in _CACHE_RANURAS:
+        return _CACHE_RANURAS[clave]
+
+    radio = max(6, int(ancho * 0.11))
+    surf = pygame.Surface((ancho, alto), pygame.SRCALPHA)
+    pygame.draw.rect(surf, (38, 21, 11, 185), (0, 0, ancho, alto), border_radius=radio)
+    pygame.draw.rect(surf, (24, 13, 6, 210), (1, 1, ancho - 2, alto - 2), 2, border_radius=radio)
+    pygame.draw.rect(surf, (158, 118, 66, 135), (0, 0, ancho, alto), 1, border_radius=radio)
+
+    cx, cy = ancho // 2, alto // 2
+    rx = max(4, int(ancho * 0.075))
+    ry = max(5, int(alto * 0.062))
+    rombo = [(cx, cy - ry), (cx + rx, cy), (cx, cy + ry), (cx - rx, cy)]
+    pygame.draw.polygon(surf, (158, 118, 66, 95), rombo, 1)
+
+    if len(_CACHE_RANURAS) > 12:
+        _CACHE_RANURAS.clear()
+    _CACHE_RANURAS[clave] = surf
+    return surf
+
+
+def _dibujar_panel_tallado(surface, rect, ps_fn, titulo=None, fuente_tit=None, activo=False):
+    """Panel empotrado de madera noble con moldura de bronce."""
+    radio = max(6, ps_fn(10))
+    sombra = pygame.Surface(rect.size, pygame.SRCALPHA)
+    pygame.draw.rect(sombra, (14, 7, 3, 135), sombra.get_rect(), border_radius=radio)
+    surface.blit(sombra, rect.move(ps_fn(3), ps_fn(4)).topleft)
+
+    fondo = pygame.Surface(rect.size, pygame.SRCALPHA)
+    pygame.draw.rect(fondo, (48, 27, 15, 215), fondo.get_rect(), border_radius=radio)
+    surface.blit(fondo, rect.topleft)
+
+    borde = MADERA["bronce_brillo"] if activo else MADERA["bronce_suave"]
+    grosor = max(1, ps_fn(2)) if activo else 1
+    pygame.draw.rect(surface, borde, rect, grosor, border_radius=radio)
+    pygame.draw.rect(surface, (28, 15, 8), rect.inflate(-ps_fn(4), -ps_fn(4)), 1, border_radius=max(4, radio - 2))
+
+    if titulo and fuente_tit:
+        lbl = fuente_tit.render(titulo, True, borde)
+        pad = ps_fn(10)
+        etiqueta_r = pygame.Rect(
+            rect.x + ps_fn(14),
+            rect.y - lbl.get_height() // 2,
+            lbl.get_width() + pad * 2,
+            lbl.get_height() + ps_fn(4),
+        )
+        pygame.draw.rect(surface, MADERA["nogal_oscuro"], etiqueta_r, border_radius=max(4, ps_fn(5)))
+        pygame.draw.rect(surface, borde, etiqueta_r, 1, border_radius=max(4, ps_fn(5)))
+        surface.blit(lbl, lbl.get_rect(center=etiqueta_r.center))
+
+
+def _dibujar_boton_madera(surface, rect, texto, fuente, pos_mouse, ps_fn, estilo="normal", icono=None):
+    """Botón tallado en madera / cuero con bisel superior y sombra."""
+    hover = rect.collidepoint(pos_mouse)
+    radio = max(5, ps_fn(8))
+
+    if estilo == "verde":
+        bg = MADERA["mate_hover"] if hover else MADERA["mate_verde"]
+        borde = MADERA["mate_texto"] if hover else MADERA["bronce"]
+        col_txt = MADERA["crema"]
+    elif estilo == "rojo":
+        bg = MADERA["vino_hover"] if hover else MADERA["vino_rojo"]
+        borde = MADERA["vino_texto"] if hover else MADERA["bronce_suave"]
+        col_txt = MADERA["crema"]
+    else:
+        bg = (114, 66, 36) if hover else MADERA["caoba"]
+        borde = MADERA["bronce_brillo"] if hover else MADERA["bronce"]
+        col_txt = MADERA["bronce_brillo"] if hover else MADERA["crema"]
+
+    r_draw = rect.move(0, -max(1, ps_fn(1))) if hover else rect
+
+    sombra = pygame.Surface(r_draw.size, pygame.SRCALPHA)
+    pygame.draw.rect(sombra, (12, 6, 2, 165), sombra.get_rect(), border_radius=radio)
+    surface.blit(sombra, r_draw.move(ps_fn(2), ps_fn(3)).topleft)
+
+    pygame.draw.rect(surface, bg, r_draw, border_radius=radio)
+
+    brillo = pygame.Surface((max(2, r_draw.width - ps_fn(6)), max(2, r_draw.height // 3)), pygame.SRCALPHA)
+    pygame.draw.rect(brillo, (255, 240, 210, 28 if hover else 18), brillo.get_rect(), border_radius=max(3, radio - 2))
+    surface.blit(brillo, (r_draw.x + ps_fn(3), r_draw.y + ps_fn(2)))
+
+    pygame.draw.rect(surface, borde, r_draw, max(1, ps_fn(2)) if hover else 1, border_radius=radio)
+
+    if icono == "fullscreen":
+        cx, cy = r_draw.center
+        bw = max(8, ps_fn(12))
+        bh = max(7, ps_fn(10))
+        pygame.draw.rect(surface, col_txt, (cx - bw // 2, cy - bh // 2, bw, bh), max(1, ps_fn(2)), border_radius=2)
+    elif texto:
+        lbl = fuente.render(texto, True, col_txt)
+        surface.blit(lbl, lbl.get_rect(center=r_draw.center))
+
+
+def _dibujar_fosforos(surface, x, y, puntos, color_cabeza, ps_fn):
+    """Dibuja los clásicos fósforos del Truco agrupados de a 5 (cuadrado + diagonal)."""
+    grupos = (puntos + 4) // 5
+    if grupos <= 0:
+        return
+
+    lado = max(8, ps_fn(13))
+    sep = max(12, ps_fn(19))
+    grosor_palo = max(1, ps_fn(2))
+    radio_cab = max(2, ps_fn(2))
+    palo_col = (232, 206, 162)
+
+    for g in range(grupos):
+        gx = x + g * sep
+        gy = y
+        rest = min(5, puntos - g * 5)
+
+        segmentos = [
+            ((gx, gy), (gx + lado, gy)),
+            ((gx + lado, gy), (gx + lado, gy + lado)),
+            ((gx + lado, gy + lado), (gx, gy + lado)),
+            ((gx, gy + lado), (gx, gy)),
+            ((gx, gy), (gx + lado, gy + lado)),
+        ]
+        for idx_s in range(rest):
+            p1, p2 = segmentos[idx_s]
+            pygame.draw.line(surface, palo_col, p1, p2, grosor_palo)
+            pygame.draw.circle(surface, color_cabeza, p1, radio_cab)
+
+
+# =====================================================================
+# MODELO DE CARTAS ESPAÑOLAS DEL TRUCO
+# =====================================================================
 class CartaTruco:
     PALOS = ("espadas", "bastos", "oros", "copas")
     VALORES_VALIDOS = (1, 2, 3, 4, 5, 6, 7, 10, 11, 12)
 
-    # Jerarquía oficial del Truco (mayor número = gana)
     JERARQUIA = {
         (1, "espadas"): 14,
         (1, "bastos"): 13,
@@ -56,6 +390,9 @@ class CartaTruco:
         return f"{self.valor} de {self.palo}"
 
 
+# =====================================================================
+# MINIJUEGO TRUCO — RENDERIZADO NATIVO HD Y ANIMACIONES FLUIDAS
+# =====================================================================
 class MinijuegoTruco:
     def __init__(
         self,
@@ -64,54 +401,147 @@ class MinijuegoTruco:
         carpeta_cartas=None,
         puntos_objetivo=15,
         volumen_sfx=0.85,
+        nombre_rival="Argentino",
     ):
         self.activo = False
-        self.ancho_pantalla = ancho_pantalla
-        self.alto_pantalla = alto_pantalla
+        self.ancho_base = int(ancho_pantalla)
+        self.alto_base = int(alto_pantalla)
+        self.ancho_pantalla = self.ancho_base
+        self.alto_pantalla = self.alto_base
         self.puntos_objetivo = puntos_objetivo
+        self.nombre_rival = nombre_rival
         self.con_flor = True
         self.volumen_sfx = max(0.0, min(1.0, float(volumen_sfx)))
         self.flotantes = GestorTextosFlotantes()
 
-        # Ventana centrada sobre el juego principal (800x600)
-        self.ancho = 760
-        self.alto = 560
+        # Parámetros de escala nativa (evita reescalar un bitmap de 800x600)
+        self._render_scale = 1.0
+        self._render_offset = (0, 0)
+        self._ultimo_surface_size = (self.ancho_base, self.alto_base)
+        self._cache_scale = -1.0
+
+        # Mesa de madera en espacio lógico (800x600)
+        self.ancho = 768
+        self.alto = 568
         self.rect_ventana = pygame.Rect(
-            (self.ancho_pantalla - self.ancho) // 2,
-            (self.alto_pantalla - self.alto) // 2,
+            (self.ancho_base - self.ancho) // 2,
+            (self.alto_base - self.alto) // 2,
             self.ancho,
             self.alto,
         )
 
-        # Tipografías unificadas con RaspyPoker (Arial Bold)
-        self.font_titulo = pygame.font.SysFont("Arial", 21, bold=True)
-        self.font_sub = pygame.font.SysFont("Arial", 13, bold=True)
-        self.font_texto = pygame.font.SysFont("Arial", 14, bold=True)
-        self.font_btn = pygame.font.SysFont("Arial", 13, bold=True)
-        self.font_globo = pygame.font.SysFont("Arial", 15, bold=True)
-        self.font_carta_fb = pygame.font.SysFont("Arial", 18, bold=True)
-
-        # Cargar sprites PNG de las cartas desde assets/cartas_españolas (SIN MODIFICAR)
-        self.sprites_mano = {}    # (valor, palo) -> Surface 82x122
-        self.sprites_mesa = {}    # (valor, palo) -> Surface 66x98
+        # Sprites originales sin pérdida + cachés escalados al tamaño actual
+        self.raw_sprites = {}
+        self.sprites_mano = {}
+        self.sprites_mesa = {}
         self.pngs_cargados = self._cargar_sprites_cartas(carpeta_cartas)
 
-        # Cargar efectos de sonido de cartas (jugar, repartir, barajar)
+        # Tipografías iniciales (se regeneran en resolución nativa al escalar)
+        self._actualizar_recursos_escala(1.0)
+
+        # Cargar efectos de sonido de cartas
         self.sonidos = self._cargar_sonidos()
 
-        # Áreas de interacción
+        # Áreas de interacción en espacio lógico
         vx, vy = self.rect_ventana.x, self.rect_ventana.y
-        self.btn_cerrar = pygame.Rect(vx + self.ancho - 40, vy + 14, 28, 28)
+        self.btn_cerrar = pygame.Rect(vx + self.ancho - 42, vy + 14, 28, 28)
+        self.btn_fullscreen = pygame.Rect(vx + self.ancho - 76, vy + 14, 28, 28)
         self.rects_mano_jugador = []
-        self.botones_activos = []  # Lista de tuplas (pygame.Rect, etiqueta, accion_id, estilo_boton)
+        self.botones_activos = []
+        self.rects_reglas_flor = []
         self.carta_hover_idx = -1
+        self.hover_anim = [0.0, 0.0, 0.0]
+        self._ultimo_tick_frame = pygame.time.get_ticks()
 
-        # Estados de animación (lanzamiento de carta y shuffle/reparto visual)
-        self.anim_carta = None
+        # Estados de animación fluida
+        self.anim_cartas = []
+        self.pendiente_resolver_baza = False
+        self.resolver_baza_en = 0
         self.anim_shuffle = None
         self.bot_pensando_hasta = 0
 
         self.preparar_nueva_partida()
+
+    # --- ESCALA NATIVA DE RECURSOS Y CONVERSIÓN DE COORDENADAS ---
+    def _actualizar_recursos_escala(self, scale):
+        if abs(scale - self._cache_scale) < 0.002:
+            return
+        self._cache_scale = scale
+
+        self.font_titulo = _cargar_fuente(round(21 * scale), bold=True, serif=True)
+        self.font_sub = _cargar_fuente(round(12 * scale), bold=True, serif=False)
+        self.font_texto = _cargar_fuente(round(14 * scale), bold=True, serif=False)
+        self.font_btn = _cargar_fuente(round(13 * scale), bold=True, serif=False)
+        self.font_globo = _cargar_fuente(round(14 * scale), bold=True, serif=False)
+        self.font_carta_fb = _cargar_fuente(round(18 * scale), bold=True, serif=True)
+        self.flotantes.set_tamano(round(15 * scale))
+
+        if self.raw_sprites:
+            w_mano = max(16, int(round(82 * scale)))
+            h_mano = max(24, int(round(122 * scale)))
+            w_mesa = max(14, int(round(66 * scale)))
+            h_mesa = max(20, int(round(98 * scale)))
+            for clave, img_orig in self.raw_sprites.items():
+                self.sprites_mano[clave] = pygame.transform.smoothscale(img_orig, (w_mano, h_mano))
+                self.sprites_mesa[clave] = pygame.transform.smoothscale(img_orig, (w_mesa, h_mesa))
+
+    def _px(self, x):
+        return int(round(self._render_offset[0] + x * self._render_scale))
+
+    def _py(self, y):
+        return int(round(self._render_offset[1] + y * self._render_scale))
+
+    def _ps(self, v):
+        return max(1, int(round(v * self._render_scale)))
+
+    def _prect(self, rect):
+        return pygame.Rect(
+            self._px(rect.x),
+            self._py(rect.y),
+            max(1, int(round(rect.width * self._render_scale))),
+            max(1, int(round(rect.height * self._render_scale))),
+        )
+
+    def redimensionar(self, ancho, alto):
+        self.ancho_pantalla = max(1, int(ancho))
+        self.alto_pantalla = max(1, int(alto))
+
+    def _alternar_pantalla_completa(self):
+        try:
+            display_surf = pygame.display.get_surface()
+            if display_surf is None:
+                return
+            flags = display_surf.get_flags()
+            if flags & pygame.SCALED:
+                pygame.display.toggle_fullscreen()
+                return
+            if flags & pygame.FULLSCREEN:
+                pygame.display.set_mode((self.ancho_base, self.alto_base), pygame.RESIZABLE)
+            else:
+                pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+        except Exception as e:
+            print(f"[AVISO] No se pudo alternar pantalla completa en Truco: {e}")
+
+    def _a_coords_superficie(self, pos, desde_display=False):
+        mx, my = float(pos[0]), float(pos[1])
+        sw, sh = self._ultimo_surface_size
+
+        display_surf = pygame.display.get_surface()
+        if display_surf is not None:
+            dw, dh = display_surf.get_size()
+            if dw > 0 and dh > 0 and (dw != sw or dh != sh):
+                if desde_display or mx >= sw or my >= sh or mx < 0 or my < 0:
+                    s_disp = min(dw / float(sw), dh / float(sh))
+                    ox_d = (dw - sw * s_disp) * 0.5
+                    oy_d = (dh - sh * s_disp) * 0.5
+                    mx = (mx - ox_d) / s_disp
+                    my = (my - oy_d) / s_disp
+
+        ox, oy = self._render_offset
+        scale = self._render_scale if self._render_scale > 0 else 1.0
+        lx = int(round((mx - ox) / scale))
+        ly = int(round((my - oy) / scale))
+        return lx, ly
 
     # --- CARGA DE SONIDOS DE CARTAS ---
     def _cargar_sonidos(self):
@@ -160,11 +590,8 @@ class MinijuegoTruco:
             if encontrado:
                 try:
                     sonidos[clave] = pygame.mixer.Sound(encontrado)
-                    print(f"[OK] Sonido Truco '{clave}' cargado: {encontrado}")
                 except Exception as e:
                     print(f"[AVISO] Error cargando '{encontrado}': {e}")
-            else:
-                print(f"[AVISO] Falta audio '{clave}' -> coloca 'carta_{clave}.wav' en assets/sonidos/")
 
         return sonidos
 
@@ -185,7 +612,6 @@ class MinijuegoTruco:
 
     # --- CARGA AUTOMÁTICA DE LOS PNG EN assets/cartas_españolas ---
     def _buscar_archivo_carta(self, carpeta, valor, palo):
-        """Busca el PNG soportando 01-espadas.png, 1-espadas.png, 01_espadas.png, etc."""
         posibles_nombres = [
             f"{valor:02d}-{palo}.png",
             f"{valor}-{palo}.png",
@@ -224,7 +650,7 @@ class MinijuegoTruco:
                 break
 
         if not carpeta_encontrada:
-            print("[AVISO] No se encontró la carpeta 'assets/cartas_españolas' con los PNG. Usando cartas vectoriales de respaldo.")
+            print("[AVISO] No se encontró 'assets/cartas_españolas'. Usando cartas vectoriales de respaldo.")
             return False
 
         cargadas = 0
@@ -233,24 +659,24 @@ class MinijuegoTruco:
                 ruta = self._buscar_archivo_carta(carpeta_encontrada, valor, palo)
                 if ruta:
                     img = pygame.image.load(ruta).convert_alpha()
-                    self.sprites_mano[(valor, palo)] = pygame.transform.smoothscale(img, (82, 122))
-                    self.sprites_mesa[(valor, palo)] = pygame.transform.smoothscale(img, (66, 98))
+                    self.raw_sprites[(valor, palo)] = img
                     cargadas += 1
 
-        print(f"[OK] Cartas cargadas desde '{carpeta_encontrada}': {cargadas}/40")
         return cargadas == 40
 
     # --- CONTROL DE VENTANA Y SELECCIÓN DE MODALIDAD ---
     def preparar_nueva_partida(self):
-        """Muestra la pregunta de jugar Con Flor o Sin Flor antes de repartir."""
         self.pts_jugador = 0
         self.pts_bot = 0
         self.fase = "SELECCION_FLOR"
         self.mensaje = "Elegí si querés jugar CON FLOR o SIN FLOR."
-        self.anim_carta = None
+        self.anim_cartas = []
+        self.pendiente_resolver_baza = False
         self.anim_shuffle = None
         self.globo_jugador = ""
         self.globo_bot = ""
+        self.globo_jugador_expira = 0
+        self.globo_bot_expira = 0
         self._reconstruir_botones()
 
     def abrir(self):
@@ -280,36 +706,42 @@ class MinijuegoTruco:
         self._mano_jugador_objetivo = [baraja.pop() for _ in range(3)]
         self._mano_bot_objetivo = [baraja.pop() for _ in range(3)]
 
-        # Se llenan progresivamente durante la animación de reparto
         self.mano_jugador = []
         self.mano_bot = []
+        self.hover_anim = [0.0, 0.0, 0.0]
 
-        # Historial de las 3 bazas: cada item es {"jugador": Carta|None, "bot": Carta|None, "ganador": str|None}
-        self.bazas = [{"jugador": None, "bot": None, "ganador": None} for _ in range(3)]
+        self.bazas = [
+            {"jugador": None, "bot": None, "ganador": None, "rot_j": 0.0, "rot_b": 0.0}
+            for _ in range(3)
+        ]
         self.baza_actual = 0
+        self.anim_cartas = []
+        self.pendiente_resolver_baza = False
+        self.resolver_baza_en = 0
 
         # Estados de Flor
         self.flor_resuelta = False
-        self.flor_cantada = []           # Ej: ["FLOR", "CONTRAFLOR"]
-        self.flor_cantor_actual = None   # Quien lanzó el último desafío de Flor
+        self.flor_cantada = []
+        self.flor_cantor_actual = None
         self.truco_pendiente_por_flor = False
 
         # Estados de Envido
         self.envido_disponible = True
-        self.envido_cantado = []         # Ej: ["ENVIDO", "REAL ENVIDO"]
-        self.envido_cantor_actual = None # Quien lanzó el último desafío de envido
+        self.envido_cantado = []
+        self.envido_cantor_actual = None
 
         # Estados de Truco
-        self.nivel_truco = 0             # 0=Nada, 1=Truco(2), 2=Retruco(3), 3=Vale4(4)
-        self.dueno_truco = None          # Quien tiene la iniciativa para subir ("jugador"|"bot"|None)
+        self.nivel_truco = 0
+        self.dueno_truco = None
+        self.esperando_resp_truco = False
         self.truco_pendiente_por_envido = False
 
-        # Globos de diálogo en mesa
+        # Globos de diálogo separados
         self.globo_jugador = ""
         self.globo_bot = ""
-        self.globo_expira = 0
+        self.globo_jugador_expira = 0
+        self.globo_bot_expira = 0
 
-        # Inicia el barajado visual + reparto animado
         self.turno_pendiente = self.mano_es
         self.fase = "BARAJANDO"
         self.mensaje = "Mezclando y repartiendo las cartas..."
@@ -322,26 +754,24 @@ class MinijuegoTruco:
         cx = vx + self.ancho // 2
         cy = vy + 244
 
-        # 18 cartas intercaladas en cascada (riffle shuffle)
         riffle_cards = []
         num_riffle = 18
         for i in range(num_riffle):
             lado = -1 if i % 2 == 0 else 1
             riffle_cards.append({
                 "lado": lado,
-                "t_inicio": 260 + i * 38,
-                "dur": 170,
+                "t_inicio": 240 + i * 36,
+                "dur": 165,
                 "rot_ini": lado * random.uniform(11.0, 17.0),
                 "rot_fin": random.uniform(-3.5, 3.5),
                 "altura_arco": random.uniform(22.0, 34.0),
             })
 
-        # 6 cartas de reparto alternando Crupier y Jugador
         paquetes_reparto = []
-        dest_bot = [(vx + 40 + i * 44, vy + 94) for i in range(3)]
+        dest_bot = [(vx + 38 + i * 44, vy + 96) for i in range(3)]
         total_w_j = 2 * 98 + 82
         inicio_x_j = vx + (self.ancho - total_w_j) // 2
-        dest_jug = [(inicio_x_j + i * 98, vy + 418) for i in range(3)]
+        dest_jug = [(inicio_x_j + i * 98, vy + 422) for i in range(3)]
 
         orden_reparto = [
             ("bot", 0, dest_bot[0]),
@@ -355,8 +785,8 @@ class MinijuegoTruco:
             paquetes_reparto.append({
                 "quien": destinatario,
                 "idx": idx_carta,
-                "t_inicio": 1220 + idx_p * 115,
-                "dur": 185,
+                "t_inicio": 1150 + idx_p * 110,
+                "dur": 180,
                 "inicio": (cx - 33, cy - 49),
                 "destino": pos_fin,
                 "sonido_disparado": False,
@@ -369,7 +799,7 @@ class MinijuegoTruco:
             "sonido_shuffle_disparado": False,
             "riffle_cards": riffle_cards,
             "reparto": paquetes_reparto,
-            "dur_total": 2030,
+            "dur_total": 1920,
         }
 
     def _finalizar_animacion_shuffle(self):
@@ -381,13 +811,13 @@ class MinijuegoTruco:
         if self.mano_es == "jugador":
             self.fase = "JUGADOR_TURNO"
             if self.con_flor and self._tiene_flor(self.mano_jugador):
-                self.mensaje = "¡Tenés FLOR! Podés cantarla o jugar una carta."
+                self.mensaje = "¡Tenés FLOR! Podés cantarla o tirar una carta."
             else:
-                self.mensaje = "Sos mano: jugá una carta o cantá Envido / Truco."
+                self.mensaje = "Sos mano: tirá una carta o cantá Envido / Truco."
         else:
             self.fase = "BOT_TURNO"
-            self.bot_pensando_hasta = pygame.time.get_ticks() + 700
-            self.mensaje = "El Crupier es mano y está evaluando su jugada..."
+            self.bot_pensando_hasta = pygame.time.get_ticks() + 650
+            self.mensaje = f"El {self.nombre_rival} es mano y está pensando su jugada..."
 
         self._reconstruir_botones()
 
@@ -402,29 +832,31 @@ class MinijuegoTruco:
             return
 
         cx, cy = self.anim_shuffle["centro"]
-        w_card, h_card = 66, 98
-        dorso_base = obtener_sprite_dorso(w_card, h_card)
+        w_card_px, h_card_px = self._ps(66), self._ps(98)
+        dorso_base = _obtener_dorso_argentina(w_card_px, h_card_px)
+        radio_sombra = max(4, self._ps(7))
 
-        # Dispara el audio de barajado al comenzar la cascada riffle
-        if elapsed >= 250 and not self.anim_shuffle["sonido_shuffle_disparado"]:
+        if elapsed >= 230 and not self.anim_shuffle["sonido_shuffle_disparado"]:
             self.anim_shuffle["sonido_shuffle_disparado"] = True
             self._reproducir_sonido("barajar", escala_vol=0.95, jitter=0.04)
 
-        def _blit_carta_rotada(surf_carta, x_centro, y_centro, angulo, escala=1.0):
-            sombra = pygame.Surface((int(w_card * escala), int(h_card * escala)), pygame.SRCALPHA)
-            pygame.draw.rect(sombra, (0, 0, 0, 95), sombra.get_rect(), border_radius=7)
+        def _blit_carta_rotada(surf_carta, x_log, y_log, angulo, escala=1.0):
+            x_px, y_px = self._px(x_log), self._py(y_log)
+            sw_c = max(4, int(round(w_card_px * escala)))
+            sh_c = max(4, int(round(h_card_px * escala)))
+            sombra = pygame.Surface((sw_c, sh_c), pygame.SRCALPHA)
+            pygame.draw.rect(sombra, (12, 6, 2, 105), sombra.get_rect(), border_radius=radio_sombra)
             sombra_rot = pygame.transform.rotozoom(sombra, angulo, 1.0)
-            r_som = sombra_rot.get_rect(center=(int(x_centro + 4), int(y_centro + 5)))
+            r_som = sombra_rot.get_rect(center=(x_px + self._ps(4), y_px + self._ps(5)))
             surface.blit(sombra_rot, r_som.topleft)
 
             rot = pygame.transform.rotozoom(surf_carta, angulo, escala)
-            r_c = rot.get_rect(center=(int(x_centro), int(y_centro)))
+            r_c = rot.get_rect(center=(x_px, y_px))
             surface.blit(rot, r_c.topleft)
 
-        # --- ETAPA 1 & 2: Corte en dos mitades + Riffle Shuffle ---
-        if elapsed < 1040:
-            if elapsed < 260:
-                p_corte = elapsed / 260.0
+        if elapsed < 980:
+            if elapsed < 240:
+                p_corte = elapsed / 240.0
                 ease_c = 1.0 - (1.0 - p_corte) ** 3
                 sep = 74.0 * ease_c
                 ang_mitad = 11.0 * ease_c
@@ -432,23 +864,19 @@ class MinijuegoTruco:
                 sep = 74.0
                 ang_mitad = 11.0
 
-            # Cuántas cartas ya cayeron al mazo central
             caidas = sum(1 for c in self.anim_shuffle["riffle_cards"] if elapsed >= c["t_inicio"] + c["dur"])
             restantes_lado = max(1, 9 - caidas // 2)
 
-            # Mitad izquierda y mitad derecha
             for k in range(restantes_lado):
                 off_pila = k * 1.6
                 _blit_carta_rotada(dorso_base, cx - sep - off_pila, cy - off_pila, ang_mitad)
                 _blit_carta_rotada(dorso_base, cx + sep + off_pila, cy - off_pila, -ang_mitad)
 
-            # Pila central que se va formando con las cartas entrelazadas
             for k in range(min(caidas, 14)):
                 off_c = k * 1.1
                 ang_c = ((k % 3) - 1) * 1.4
                 _blit_carta_rotada(dorso_base, cx, cy - off_c, ang_c)
 
-            # Cartas volando en arco durante el riffle
             for c in self.anim_shuffle["riffle_cards"]:
                 dt_c = elapsed - c["t_inicio"]
                 if 0 <= dt_c < c["dur"]:
@@ -461,14 +889,12 @@ class MinijuegoTruco:
                     ang_act = c["rot_ini"] + (c["rot_fin"] - c["rot_ini"]) * ease
                     _blit_carta_rotada(dorso_base, x_act, y_act, ang_act, escala=1.03)
 
-        # --- ETAPA 3: Cuadre / Golpe compacto del mazo ---
-        elif elapsed < 1220:
-            t_sq = (elapsed - 1040) / 180.0
+        elif elapsed < 1150:
+            t_sq = (elapsed - 980) / 170.0
             rebote_y = -math.sin(t_sq * math.pi) * 8.0
             for k in range(10):
                 _blit_carta_rotada(dorso_base, cx + (k % 2) * 0.6, cy + rebote_y - k * 1.2, 0.0)
 
-        # --- ETAPA 4: Mazo central + Reparto de 6 cartas 1 a 1 ---
         else:
             entregadas = sum(1 for p in self.anim_shuffle["reparto"] if p["entregada"])
             cartas_mazo_rest = max(1, 10 - entregadas)
@@ -497,26 +923,25 @@ class MinijuegoTruco:
                 ease = 1.0 - (1.0 - t) ** 3
                 ix, iy = p["inicio"]
                 dx, dy = p["destino"]
-                cur_x = ix + (dx - ix) * ease + w_card * 0.5
-                cur_y = iy + (dy - iy) * ease + h_card * 0.5 - math.sin(t * math.pi) * 16.0
+                cur_x = ix + (dx - ix) * ease + 33.0
+                cur_y = iy + (dy - iy) * ease + 49.0 - math.sin(t * math.pi) * 16.0
 
                 if p["quien"] == "jugador":
-                    # Efecto de giro horizontal (dorso -> frente) en la segunda mitad del vuelo
                     giro = abs(math.cos(t * math.pi))
-                    ancho_flip = max(8, int(82 * max(0.18, giro)))
-                    alto_flip = int(122 * (0.82 + 0.18 * ease))
+                    ancho_flip_px = max(6, self._ps(82.0 * max(0.18, giro)))
+                    alto_flip_px = max(10, self._ps(122.0 * (0.82 + 0.18 * ease)))
                     if t < 0.5:
-                        surf_vuelo = obtener_sprite_dorso(ancho_flip, alto_flip)
+                        surf_vuelo = _obtener_dorso_argentina(ancho_flip_px, alto_flip_px)
                     else:
                         carta_obj = self._mano_jugador_objetivo[p["idx"]]
-                        spr_real = self.sprites_mano.get((carta_obj.valor, carta_obj.palo))
-                        if spr_real:
-                            surf_vuelo = pygame.transform.smoothscale(spr_real, (ancho_flip, alto_flip))
+                        spr_orig = self.raw_sprites.get((carta_obj.valor, carta_obj.palo))
+                        if spr_orig:
+                            surf_vuelo = pygame.transform.smoothscale(spr_orig, (ancho_flip_px, alto_flip_px))
                         else:
-                            surf_vuelo = obtener_sprite_dorso(ancho_flip, alto_flip)
+                            surf_vuelo = _obtener_dorso_argentina(ancho_flip_px, alto_flip_px)
                     ang = (1.0 - ease) * (-14.0 if p["idx"] == 0 else (14.0 if p["idx"] == 2 else 0.0))
                     rot = pygame.transform.rotozoom(surf_vuelo, ang, 1.0)
-                    surface.blit(rot, rot.get_rect(center=(int(cur_x), int(cur_y))).topleft)
+                    surface.blit(rot, rot.get_rect(center=(self._px(cur_x), self._py(cur_y))).topleft)
                 else:
                     ang = (1.0 - ease) * 16.0
                     _blit_carta_rotada(dorso_base, cur_x, cur_y, ang, escala=0.92)
@@ -581,68 +1006,105 @@ class MinijuegoTruco:
         return {1: "TRUCO", 2: "RETRUCO", 3: "VALE CUATRO"}[nivel]
 
     def _decir(self, quien, texto, duracion_ms=2600):
+        ahora = pygame.time.get_ticks()
         if quien == "jugador":
             self.globo_jugador = texto
+            self.globo_jugador_expira = ahora + duracion_ms
         else:
             self.globo_bot = texto
-        self.globo_expira = pygame.time.get_ticks() + duracion_ms
+            self.globo_bot_expira = ahora + duracion_ms
 
     def _sumar_puntos(self, quien, pts):
         vx, vy = self.rect_ventana.x, self.rect_ventana.y
         etiqueta = f"+{pts} pt{'s' if pts > 1 else ''}"
         if quien == "jugador":
-            self.flotantes.agregar(etiqueta, vx + 305, vy + 28, PALETA["verde_activo"])
+            self.flotantes.agregar(etiqueta, vx + 310, vy + 28, MADERA["mate_texto"])
             self.pts_jugador = min(self.puntos_objetivo, self.pts_jugador + pts)
         else:
-            self.flotantes.agregar(etiqueta, vx + 455, vy + 28, PALETA["rojo_carta"])
+            self.flotantes.agregar(etiqueta, vx + 475, vy + 28, MADERA["vino_texto"])
             self.pts_bot = min(self.puntos_objetivo, self.pts_bot + pts)
 
         if self.pts_jugador >= self.puntos_objetivo or self.pts_bot >= self.puntos_objetivo:
             self.fase = "FIN_PARTIDA"
-            ganador = "¡GANASTE LA PARTIDA!" if self.pts_jugador >= self.puntos_objetivo else "GANÓ EL CRUPIER"
+            ganador = "¡GANASTE LA PARTIDA!" if self.pts_jugador >= self.puntos_objetivo else f"GANÓ EL {self.nombre_rival.upper()}"
             self.mensaje = f"{ganador} ({self.pts_jugador} a {self.pts_bot} pts)."
             self._reconstruir_botones()
             return True
         return False
 
-    # --- FLUJO DE BAZAS Y CARTAS ---
-    def _lanzar_carta(self, quien, carta):
+    # --- FLUJO DE BAZAS Y CARTAS CON ANIMACIÓN SIN FANTASMAS ---
+    def _lanzar_carta(self, quien, carta, idx_origen=None):
         vx, vy = self.rect_ventana.x, self.rect_ventana.y
-        slot_x = vx + 195 + self.baza_actual * 125
+        slot_x = vx + 195 + self.baza_actual * 126
+        rot_final = random.uniform(-3.0, 3.0)
+
         if quien == "jugador":
+            if idx_origen is None and carta in self.mano_jugador:
+                idx_origen = self.mano_jugador.index(carta)
+            if idx_origen is not None and 0 <= idx_origen < len(self.rects_mano_jugador):
+                r_orig = self.rects_mano_jugador[idx_origen]
+                lift_actual = 16.0 * (1.0 - (1.0 - self.hover_anim[idx_origen]) ** 3)
+                inicio = (float(r_orig.x), float(r_orig.y - lift_actual))
+            else:
+                inicio = (float(vx + 340), float(vy + 422))
+
+            if idx_origen is not None and 0 <= idx_origen < len(self.hover_anim):
+                self.hover_anim.pop(idx_origen)
+                self.hover_anim.append(0.0)
+
             self.mano_jugador.remove(carta)
             self.bazas[self.baza_actual]["jugador"] = carta
-            inicio = (vx + 340, vy + 430)
-            destino = (slot_x + 14, vy + 216)
-            rot_ini = random.uniform(-12.0, 12.0)
+            self.bazas[self.baza_actual]["rot_j"] = rot_final
+            destino = (float(slot_x + 14), float(vy + 220))
+            size_ini = (82.0, 122.0)
+            rot_ini = random.uniform(-9.0, 9.0)
+            voltear = False
         else:
+            if idx_origen is None and carta in self.mano_bot:
+                idx_origen = self.mano_bot.index(carta)
+            idx_b = idx_origen if idx_origen is not None else 0
+            inicio = (float(vx + 38 + idx_b * 44), float(vy + 96))
+
             self.mano_bot.remove(carta)
             self.bazas[self.baza_actual]["bot"] = carta
-            inicio = (vx + 130, vy + 82)
-            destino = (slot_x, vy + 186)
+            self.bazas[self.baza_actual]["rot_b"] = rot_final
+            destino = (float(slot_x), float(vy + 188))
+            size_ini = (56.0, 82.0)
             rot_ini = random.uniform(-14.0, 14.0)
+            voltear = True
 
-        # Sonido de golpe seco de carta al caer en la mesa
         self._reproducir_sonido("jugar", escala_vol=0.92, jitter=0.07)
 
-        self.anim_carta = {
+        ahora = pygame.time.get_ticks()
+        dur_vuelo = 320
+        self.anim_cartas.append({
+            "baza_idx": self.baza_actual,
+            "quien": quien,
             "carta": carta,
             "inicio": inicio,
             "destino": destino,
+            "size_ini": size_ini,
+            "size_fin": (66.0, 98.0),
             "rot_ini": rot_ini,
-            "t0": pygame.time.get_ticks(),
-            "dur": 210,
-        }
+            "rot_fin": rot_final,
+            "voltear": voltear,
+            "t0": ahora,
+            "dur": dur_vuelo,
+        })
 
         baza = self.bazas[self.baza_actual]
         if baza["jugador"] is not None and baza["bot"] is not None:
-            self._resolver_baza()
+            # Espera a que la carta aterrice suavemente antes de resolver la baza
+            self.pendiente_resolver_baza = True
+            self.resolver_baza_en = ahora + dur_vuelo + 140
+            self.fase = "ESPERANDO_BAZA"
+            self._reconstruir_botones()
         else:
             if quien == "jugador":
                 self.fase = "BOT_TURNO"
                 self.turno_pendiente = "bot"
-                self.bot_pensando_hasta = pygame.time.get_ticks() + 650
-                self.mensaje = "Turno del Crupier..."
+                self.bot_pensando_hasta = ahora + dur_vuelo + 420
+                self.mensaje = f"Turno del {self.nombre_rival}..."
             else:
                 self.fase = "JUGADOR_TURNO"
                 self.turno_pendiente = "jugador"
@@ -653,6 +1115,7 @@ class MinijuegoTruco:
             self._reconstruir_botones()
 
     def _resolver_baza(self):
+        self.pendiente_resolver_baza = False
         baza = self.bazas[self.baza_actual]
         cj, cb = baza["jugador"], baza["bot"]
 
@@ -672,7 +1135,7 @@ class MinijuegoTruco:
             pts = self._puntos_truco_actual()
             if not self._sumar_puntos(ganador_mano, pts):
                 self.fase = "FIN_MANO"
-                etiqueta = "Ganaste" if ganador_mano == "jugador" else "El Crupier ganó"
+                etiqueta = "Ganaste" if ganador_mano == "jugador" else f"El {self.nombre_rival} ganó"
                 self.mensaje = f"{etiqueta} la mano (+{pts} pt{'s' if pts > 1 else ''})."
                 self._reconstruir_botones()
             return
@@ -686,8 +1149,8 @@ class MinijuegoTruco:
             self.mensaje = f"Baza {self.baza_actual + 1}: te toca salir."
         else:
             self.fase = "BOT_TURNO"
-            self.bot_pensando_hasta = pygame.time.get_ticks() + 700
-            self.mensaje = f"Baza {self.baza_actual + 1}: sale el Crupier..."
+            self.bot_pensando_hasta = pygame.time.get_ticks() + 620
+            self.mensaje = f"Baza {self.baza_actual + 1}: sale el {self.nombre_rival}..."
         self._reconstruir_botones()
 
     def _verificar_ganador_mano(self):
@@ -729,18 +1192,18 @@ class MinijuegoTruco:
             self.flor_cantada.clear()
             if self._sumar_puntos(quien, 3):
                 return
-            quien_txt = "Cantaste ¡FLOR!" if quien == "jugador" else "El Crupier cantó ¡FLOR!"
+            quien_txt = "Cantaste ¡FLOR!" if quien == "jugador" else f"El {self.nombre_rival} cantó ¡FLOR!"
             self.mensaje = f"{quien_txt} (+3 pts)."
             self._continuar_tras_flor()
             return
 
         if quien == "jugador":
             self.fase = "BOT_TURNO"
-            self.bot_pensando_hasta = pygame.time.get_ticks() + 750
-            self.mensaje = f"Cantaste {tipo}. El Crupier también tiene Flor..."
+            self.bot_pensando_hasta = pygame.time.get_ticks() + 720
+            self.mensaje = f"Cantaste {tipo}. El {self.nombre_rival} también tiene Flor..."
         else:
             self.fase = "RESP_FLOR"
-            self.mensaje = f"El Crupier cantó ¡{tipo}! Vos también tenés Flor..."
+            self.mensaje = f"El {self.nombre_rival} cantó ¡{tipo}! Vos también tenés Flor..."
         self._reconstruir_botones()
 
     def _resolver_flor(self, quien_responde, accion_resp):
@@ -753,7 +1216,7 @@ class MinijuegoTruco:
             pts = 6 if "CONTRAFLOR" in self.flor_cantada else 3
             if self._sumar_puntos(quien_canto, pts):
                 return
-            quien_txt = "Ganaste la Flor" if quien_canto == "jugador" else "El Crupier ganó la Flor"
+            quien_txt = "Ganaste la Flor" if quien_canto == "jugador" else f"El {self.nombre_rival} ganó la Flor"
             self.mensaje = f"{quien_txt} por achique (+{pts} pts)."
         else:
             self._decir(quien_responde, "¡Quiero!")
@@ -776,7 +1239,7 @@ class MinijuegoTruco:
             if self._sumar_puntos(ganador_flor, pts):
                 return
 
-            quien_txt = "Ganaste la Flor" if ganador_flor == "jugador" else "Crupier ganó la Flor"
+            quien_txt = "Ganaste la Flor" if ganador_flor == "jugador" else f"{self.nombre_rival} ganó la Flor"
             self.mensaje = f"{quien_txt} ({fj} vs {fb}) -> +{pts} pts."
 
         self.flor_cantada.clear()
@@ -785,13 +1248,14 @@ class MinijuegoTruco:
     def _continuar_tras_flor(self):
         if self.truco_pendiente_por_flor:
             self.truco_pendiente_por_flor = False
+            self.esperando_resp_truco = True
             if self.dueno_truco == "bot":
                 self.fase = "RESP_TRUCO"
-                self.mensaje += " | Ahora respondé al TRUCO del Crupier."
+                self.mensaje += f" | Ahora respondé al TRUCO del {self.nombre_rival}."
             else:
                 self.fase = "BOT_TURNO"
                 self.bot_pensando_hasta = pygame.time.get_ticks() + 650
-                self.mensaje = "Cantaste TRUCO. Esperando al Crupier..."
+                self.mensaje += " | Esperando respuesta al TRUCO..."
             self._reconstruir_botones()
             return
 
@@ -799,7 +1263,7 @@ class MinijuegoTruco:
             self.fase = "JUGADOR_TURNO"
         else:
             self.fase = "BOT_TURNO"
-            self.bot_pensando_hasta = pygame.time.get_ticks() + 700
+            self.bot_pensando_hasta = pygame.time.get_ticks() + 680
         self._reconstruir_botones()
 
     # --- ACCIONES DE CANTOS (JUGADOR Y BOT) ---
@@ -810,11 +1274,11 @@ class MinijuegoTruco:
 
         if quien == "jugador":
             self.fase = "BOT_TURNO"
-            self.bot_pensando_hasta = pygame.time.get_ticks() + 750
-            self.mensaje = f"Cantaste {tipo}. Esperando respuesta del Crupier..."
+            self.bot_pensando_hasta = pygame.time.get_ticks() + 720
+            self.mensaje = f"Cantaste {tipo}. Esperando respuesta del {self.nombre_rival}..."
         else:
             self.fase = "RESP_ENVIDO"
-            self.mensaje = f"El Crupier cantó ¡{tipo}! ¿Querés?"
+            self.mensaje = f"El {self.nombre_rival} cantó ¡{tipo}! ¿Querés?"
         self._reconstruir_botones()
 
     def _resolver_envido(self, quien_responde, aceptado):
@@ -826,7 +1290,7 @@ class MinijuegoTruco:
             pts = self._valor_canto_envido(self.envido_cantado, aceptado=False)
             if self._sumar_puntos(quien_canto, pts):
                 return
-            self.mensaje = f"Envido no querido (+{pts} pt{'s' if pts > 1 else ''} para {'vos' if quien_canto == 'jugador' else 'el Crupier'})."
+            self.mensaje = f"Envido no querido (+{pts} pt{'s' if pts > 1 else ''} para {'vos' if quien_canto == 'jugador' else f'el {self.nombre_rival}'})."
         else:
             self._decir(quien_responde, "¡Quiero!")
             pts = self._valor_canto_envido(self.envido_cantado, aceptado=True)
@@ -841,15 +1305,21 @@ class MinijuegoTruco:
             if self._sumar_puntos(ganador_env, pts):
                 return
 
-            quien_txt = "Ganaste el Envido" if ganador_env == "jugador" else "Crupier ganó el Envido"
+            quien_txt = "Ganaste el Envido" if ganador_env == "jugador" else f"{self.nombre_rival} ganó el Envido"
             self.mensaje = f"{quien_txt} ({ej} vs {eb}) -> +{pts} pts."
 
         self.envido_cantado.clear()
 
         if self.truco_pendiente_por_envido:
             self.truco_pendiente_por_envido = False
-            self.fase = "RESP_TRUCO"
-            self.mensaje += " | Ahora respondé al TRUCO del Crupier."
+            self.esperando_resp_truco = True
+            if self.dueno_truco == "bot":
+                self.fase = "RESP_TRUCO"
+                self.mensaje += f" | Ahora respondé al TRUCO del {self.nombre_rival}."
+            else:
+                self.fase = "BOT_TURNO"
+                self.bot_pensando_hasta = pygame.time.get_ticks() + 650
+                self.mensaje += " | Esperando respuesta al TRUCO..."
             self._reconstruir_botones()
             return
 
@@ -857,32 +1327,34 @@ class MinijuegoTruco:
             self.fase = "JUGADOR_TURNO"
         else:
             self.fase = "BOT_TURNO"
-            self.bot_pensando_hasta = pygame.time.get_ticks() + 700
+            self.bot_pensando_hasta = pygame.time.get_ticks() + 680
         self._reconstruir_botones()
 
     def _cantar_truco(self, quien):
         self.nivel_truco += 1
         self.dueno_truco = quien
+        self.esperando_resp_truco = True
         nombre = self._nombre_truco(self.nivel_truco)
         self._decir(quien, f"¡{nombre}!")
 
         if quien == "jugador":
             self.fase = "BOT_TURNO"
-            self.bot_pensando_hasta = pygame.time.get_ticks() + 750
-            self.mensaje = f"Cantaste {nombre}. Esperando al Crupier..."
+            self.bot_pensando_hasta = pygame.time.get_ticks() + 720
+            self.mensaje = f"Cantaste {nombre}. Esperando al {self.nombre_rival}..."
         else:
             self.fase = "RESP_TRUCO"
-            self.mensaje = f"El Crupier cantó ¡{nombre}! ¿Querés?"
+            self.mensaje = f"El {self.nombre_rival} cantó ¡{nombre}! ¿Querés?"
         self._reconstruir_botones()
 
     def _resolver_truco(self, quien_responde, aceptado):
+        self.esperando_resp_truco = False
         quien_canto = "bot" if quien_responde == "jugador" else "jugador"
         if not aceptado:
             self._decir(quien_responde, "No quiero.")
             pts_ganados = self.nivel_truco
             if not self._sumar_puntos(quien_canto, pts_ganados):
                 self.fase = "FIN_MANO"
-                etiqueta = "Ganaste" if quien_canto == "jugador" else "El Crupier ganó"
+                etiqueta = "Ganaste" if quien_canto == "jugador" else f"El {self.nombre_rival} ganó"
                 self.mensaje = f"No querido: {etiqueta} +{pts_ganados} pt{'s' if pts_ganados > 1 else ''}."
                 self._reconstruir_botones()
             return
@@ -901,6 +1373,7 @@ class MinijuegoTruco:
 
     def _irse_al_mazo(self, quien):
         rival = "bot" if quien == "jugador" else "jugador"
+        self.esperando_resp_truco = False
         self._reproducir_sonido("repartir", escala_vol=0.85, jitter=0.05)
         self._decir(quien, "Me voy al mazo.")
         pts = self._puntos_truco_actual()
@@ -908,12 +1381,14 @@ class MinijuegoTruco:
             pts = 2
         if not self._sumar_puntos(rival, pts):
             self.fase = "FIN_MANO"
-            quien_txt = "Te fuiste" if quien == "jugador" else "El Crupier se fue"
-            self.mensaje = f"{quien_txt} al mazo (+{pts} pts para {'el Crupier' if rival == 'bot' else 'vos'})."
+            quien_txt = "Te fuiste" if quien == "jugador" else f"El {self.nombre_rival} se fue"
+            self.mensaje = f"{quien_txt} al mazo (+{pts} pts para {'el ' + self.nombre_rival if rival == 'bot' else 'vos'})."
             self._reconstruir_botones()
 
-    # --- INTELIGENCIA DEL CRUPIER (BOT) ---
+    # --- INTELIGENCIA DEL RIVAL ARGENTINO (BOT) ---
     def _actualizar_bot(self):
+        if self.anim_cartas or self.pendiente_resolver_baza:
+            return
         if self.fase != "BOT_TURNO" or pygame.time.get_ticks() < self.bot_pensando_hasta:
             return
 
@@ -934,7 +1409,8 @@ class MinijuegoTruco:
 
         # 0B. Si el bot tiene Flor en 1ª baza, la canta
         if self.con_flor and self.baza_actual == 0 and not self.flor_resuelta and self._tiene_flor(cartas_bot_totales):
-            if self.dueno_truco == "jugador" and self.nivel_truco == 1 and self.mensaje.startswith("Cantaste"):
+            if self.esperando_resp_truco and self.dueno_truco == "jugador" and self.nivel_truco == 1:
+                self.esperando_resp_truco = False
                 self.truco_pendiente_por_flor = True
             self._cantar_flor("bot", "FLOR")
             return
@@ -954,7 +1430,15 @@ class MinijuegoTruco:
             return
 
         # 2. Responder a Truco / Retruco / Vale 4 del jugador
-        if self.dueno_truco == "jugador" and self.nivel_truco > 0 and self.mensaje.startswith("Cantaste"):
+        if self.esperando_resp_truco and self.dueno_truco == "jugador" and self.nivel_truco > 0:
+            if self.baza_actual == 0 and self.envido_disponible and self.nivel_truco == 1:
+                pts_env = self._calcular_envido(cartas_bot_totales)
+                if pts_env >= 28 and random.random() < 0.70:
+                    self.esperando_resp_truco = False
+                    self.truco_pendiente_por_envido = True
+                    self._cantar_envido("bot", "ENVIDO")
+                    return
+
             fuerza = sum(c.poder for c in self.mano_bot) / max(1, len(self.mano_bot))
             if fuerza >= 10.5 and self.nivel_truco < 3 and random.random() < 0.5:
                 self._cantar_truco("bot")
@@ -966,7 +1450,7 @@ class MinijuegoTruco:
 
         # 3. Turno normal del bot: evaluar cantar Envido
         if self.baza_actual == 0 and self.envido_disponible and self.nivel_truco == 0:
-            pts_env = self._calcular_envido(self.mano_bot)
+            pts_env = self._calcular_envido(cartas_bot_totales)
             if pts_env >= 27 and random.random() < 0.75:
                 self._cantar_envido("bot", "ENVIDO")
                 return
@@ -989,18 +1473,19 @@ class MinijuegoTruco:
             else:
                 elegida = ordenadas[-1] if len(ordenadas) <= 2 else ordenadas[1]
 
-            self._lanzar_carta("bot", elegida)
+            idx_elegida = self.mano_bot.index(elegida)
+            self._lanzar_carta("bot", elegida, idx_origen=idx_elegida)
 
-    # --- BOTONES CONTEXTUALES CON ESTILO UNIFICADO RASPYPOKER ---
+    # --- BOTONES CONTEXTUALES ---
     def _reconstruir_botones(self):
         self.botones_activos = []
         vx, vy = self.rect_ventana.x, self.rect_ventana.y
 
-        if self.fase == "BARAJANDO":
+        if self.fase in ("BARAJANDO", "ESPERANDO_BAZA"):
             return
 
         if self.fase == "SELECCION_FLOR":
-            by = vy + 365
+            by = vy + 374
             alto_b = 44
             defs = [
                 ("JUGAR CON FLOR", "MODO_CON_FLOR", 215, "verde"),
@@ -1013,7 +1498,7 @@ class MinijuegoTruco:
                 bx += ancho_b + 24
             return
 
-        by = vy + 374
+        by = vy + 378
         alto_b = 34
 
         def agregar_fila(defs):
@@ -1109,35 +1594,69 @@ class MinijuegoTruco:
         if not self.activo:
             return
 
+        if event.type in (pygame.VIDEORESIZE, pygame.WINDOWSIZECHANGED):
+            w = getattr(event, "w", getattr(event, "x", self.ancho_pantalla))
+            h = getattr(event, "h", getattr(event, "y", self.alto_pantalla))
+            self.redimensionar(w, h)
+            return
+
         if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and (event.mod & pygame.KMOD_ALT):
+                self._alternar_pantalla_completa()
+                return
             if event.key == pygame.K_ESCAPE:
                 self.cerrar()
                 return
             if self.fase == "BARAJANDO" and event.key in (pygame.K_SPACE, pygame.K_RETURN):
                 self._finalizar_animacion_shuffle()
                 return
+            if self.fase == "FIN_MANO" and event.key in (pygame.K_SPACE, pygame.K_RETURN):
+                self._ejecutar_accion_boton("SIGUIENTE_MANO")
+                return
+            if self.fase == "JUGADOR_TURNO":
+                teclas_carta = {
+                    pygame.K_1: 0, pygame.K_KP1: 0,
+                    pygame.K_2: 1, pygame.K_KP2: 1,
+                    pygame.K_3: 2, pygame.K_KP3: 2,
+                }
+                if event.key in teclas_carta:
+                    idx = teclas_carta[event.key]
+                    if 0 <= idx < len(self.mano_jugador):
+                        self._lanzar_carta("jugador", self.mano_jugador[idx], idx_origen=idx)
+                        return
 
         if event.type == pygame.MOUSEMOTION:
+            pos = self._a_coords_superficie(event.pos, desde_display=False)
             prev_hover = self.carta_hover_idx
             self.carta_hover_idx = -1
             if self.fase == "JUGADOR_TURNO":
                 for i, r in enumerate(self.rects_mano_jugador):
-                    if r.collidepoint(event.pos):
+                    if r.collidepoint(pos):
                         self.carta_hover_idx = i
                         if i != prev_hover:
                             self._reproducir_sonido("repartir", escala_vol=0.22, jitter=0.10)
                         break
 
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            pos = event.pos
+            pos = self._a_coords_superficie(event.pos, desde_display=False)
 
             if self.btn_cerrar.collidepoint(pos):
                 self.cerrar()
                 return
 
+            if self.btn_fullscreen.collidepoint(pos):
+                self._alternar_pantalla_completa()
+                return
+
             if self.fase == "BARAJANDO":
                 self._finalizar_animacion_shuffle()
                 return
+
+            if self.fase == "SELECCION_FLOR":
+                for rect_card, accion_card in self.rects_reglas_flor:
+                    if rect_card.collidepoint(pos):
+                        self._ejecutar_accion_boton(accion_card)
+                        return
 
             for rect, _, accion, _ in self.botones_activos:
                 if rect.collidepoint(pos):
@@ -1146,8 +1665,8 @@ class MinijuegoTruco:
 
             if self.fase == "JUGADOR_TURNO":
                 for i, r in enumerate(self.rects_mano_jugador):
-                    if r.collidepoint(pos):
-                        self._lanzar_carta("jugador", self.mano_jugador[i])
+                    if r.collidepoint(pos) and i < len(self.mano_jugador):
+                        self._lanzar_carta("jugador", self.mano_jugador[i], idx_origen=i)
                         return
 
     def _ejecutar_accion_boton(self, accion):
@@ -1165,6 +1684,7 @@ class MinijuegoTruco:
         elif accion in ("CANTAR_FLOR", "FLOR_ANULA_ENVIDO"):
             self._cantar_flor("jugador", "FLOR")
         elif accion == "FLOR_PRIMERO":
+            self.esperando_resp_truco = False
             self.truco_pendiente_por_flor = True
             self._cantar_flor("jugador", "FLOR")
         elif accion == "FLOR_QUIERO":
@@ -1198,354 +1718,547 @@ class MinijuegoTruco:
         elif accion == "TRUCO_NO_QUIERO":
             self._resolver_truco("jugador", False)
         elif accion == "ENVIDO_PRIMERO":
+            self.esperando_resp_truco = False
             self.truco_pendiente_por_envido = True
             self._cantar_envido("jugador", "ENVIDO")
         elif accion == "MAZO":
             self._irse_al_mazo("jugador")
 
-    # --- RENDERIZADO GRÁFICO UNIFICADO ---
-    def _dibujar_dorso(self, surface, rect):
-        """Usa el dorso oficial rojo y dorado de estilo_casino."""
-        surface.blit(obtener_sprite_dorso(rect.width, rect.height), rect.topleft)
+    # --- RENDERIZADO GRÁFICO NATIVO ---
+    def _dibujar_dorso(self, surface, rect_log):
+        r_px = self._prect(rect_log)
+        radio = max(4, self._ps(6))
+        sombra = pygame.Surface(r_px.size, pygame.SRCALPHA)
+        pygame.draw.rect(sombra, (12, 6, 2, 115), sombra.get_rect(), border_radius=radio)
+        surface.blit(sombra, r_px.move(self._ps(3), self._ps(4)).topleft)
+        surface.blit(_obtener_dorso_argentina(r_px.width, r_px.height), r_px.topleft)
 
-    def _dibujar_carta(self, surface, carta, rect, en_mesa=False, resaltada=False, angulo=0.0):
-        """Dibuja las imágenes originales de cartas_españolas con sombra, rotación opcional y realce dorado."""
-        if abs(angulo) > 0.25:
-            w, h = rect.width, rect.height
-            temp = pygame.Surface((w, h), pygame.SRCALPHA)
+    def _dibujar_carta_vectorial(self, target, carta, rect_px):
+        radio = max(5, self._ps(7))
+        pygame.draw.rect(target, MADERA["crema"], rect_px, border_radius=radio)
+        colores = {
+            "espadas": (38, 92, 148),
+            "bastos": (46, 116, 66),
+            "oros": (186, 132, 22),
+            "copas": (166, 48, 44),
+        }
+        col = colores[carta.palo]
+        txt_v = self.font_carta_fb.render(str(carta.valor), True, col)
+        txt_p = self.font_sub.render(carta.palo[:3].upper(), True, col)
+        target.blit(txt_v, (rect_px.x + self._ps(7), rect_px.y + self._ps(5)))
+        target.blit(txt_p, (rect_px.x + self._ps(7), rect_px.y + self._ps(26)))
+
+    def _dibujar_carta(
+        self,
+        surface,
+        carta,
+        rect_log,
+        en_mesa=False,
+        resaltada=False,
+        angulo=0.0,
+        elevacion=0.0,
+        mostrar_dorso=False,
+    ):
+        r_px = self._prect(rect_log)
+        radio = max(5, self._ps(7))
+        off_sx = self._ps(4 + 12 * elevacion)
+        off_sy = self._ps(5 + 14 * elevacion)
+        alfa_sombra = max(55, int(125 - 48 * elevacion))
+
+        if mostrar_dorso:
+            base_surf = _obtener_dorso_argentina(r_px.width, r_px.height)
+        else:
             dic = self.sprites_mesa if en_mesa else self.sprites_mano
             sprite = dic.get((carta.valor, carta.palo))
-            if sprite:
-                temp.blit(sprite, (0, 0))
+            if sprite and sprite.get_size() == r_px.size:
+                base_surf = sprite
+            elif (carta.valor, carta.palo) in self.raw_sprites:
+                base_surf = pygame.transform.smoothscale(self.raw_sprites[(carta.valor, carta.palo)], r_px.size)
             else:
-                pygame.draw.rect(temp, PALETA["blanco"], temp.get_rect(), border_radius=7)
-            pygame.draw.rect(temp, PALETA["panel_oscuro"], temp.get_rect(), 1, border_radius=7)
+                base_surf = pygame.Surface(r_px.size, pygame.SRCALPHA)
+                self._dibujar_carta_vectorial(base_surf, carta, pygame.Rect(0, 0, r_px.width, r_px.height))
+
+        if abs(angulo) > 0.25:
+            w, h = r_px.width, r_px.height
+            temp = pygame.Surface((w, h), pygame.SRCALPHA)
+            temp.blit(base_surf, (0, 0))
+            pygame.draw.rect(temp, MADERA["nogal_oscuro"], temp.get_rect(), 1, border_radius=radio)
 
             sombra = pygame.Surface((w, h), pygame.SRCALPHA)
-            pygame.draw.rect(sombra, (0, 0, 0, 110), sombra.get_rect(), border_radius=7)
+            pygame.draw.rect(sombra, (12, 6, 2, alfa_sombra), sombra.get_rect(), border_radius=radio)
             sombra_rot = pygame.transform.rotozoom(sombra, angulo, 1.0)
-            surface.blit(sombra_rot, sombra_rot.get_rect(center=(rect.centerx + 4, rect.centery + 5)).topleft)
+            surface.blit(sombra_rot, sombra_rot.get_rect(center=(r_px.centerx + off_sx, r_px.centery + off_sy)).topleft)
 
             rot = pygame.transform.rotozoom(temp, angulo, 1.0)
-            surface.blit(rot, rot.get_rect(center=rect.center).topleft)
+            surface.blit(rot, rot.get_rect(center=r_px.center).topleft)
             return
 
-        sombra = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
-        pygame.draw.rect(sombra, (0, 0, 0, 115), sombra.get_rect(), border_radius=7)
-        surface.blit(sombra, (rect.x + 4, rect.y + 5))
+        sombra = pygame.Surface(r_px.size, pygame.SRCALPHA)
+        pygame.draw.rect(sombra, (12, 6, 2, alfa_sombra), sombra.get_rect(), border_radius=radio)
+        surface.blit(sombra, r_px.move(off_sx, off_sy).topleft)
 
-        dic = self.sprites_mesa if en_mesa else self.sprites_mano
-        sprite = dic.get((carta.valor, carta.palo))
-
-        if sprite:
-            surface.blit(sprite, rect.topleft)
-        else:
-            pygame.draw.rect(surface, PALETA["blanco"], rect, border_radius=7)
-            colores = {
-                "espadas": PALETA["cian_info"],
-                "bastos": PALETA["verde_accion"],
-                "oros": PALETA["dorado"],
-                "copas": PALETA["rojo_carta"],
-            }
-            col = colores[carta.palo]
-            txt_v = self.font_carta_fb.render(str(carta.valor), True, col)
-            txt_p = self.font_sub.render(carta.palo[:3].upper(), True, col)
-            surface.blit(txt_v, (rect.x + 7, rect.y + 5))
-            surface.blit(txt_p, (rect.x + 7, rect.y + 26))
+        surface.blit(base_surf, r_px.topleft)
 
         if resaltada:
-            pygame.draw.rect(surface, PALETA["dorado"], rect, 3, border_radius=7)
+            grosor_b = max(1, self._ps(2))
+            pygame.draw.rect(surface, MADERA["bronce_brillo"], r_px.inflate(self._ps(4), self._ps(4)), grosor_b, border_radius=radio + 1)
+            pygame.draw.rect(surface, MADERA["bronce"], r_px, grosor_b, border_radius=radio)
         else:
-            pygame.draw.rect(surface, PALETA["panel_oscuro"], rect, 1, border_radius=7)
+            pygame.draw.rect(surface, MADERA["nogal_oscuro"], r_px, 1, border_radius=radio)
 
-    def _dibujar_globo(self, surface, texto, pos_centro, es_rival=True):
-        if not texto or pygame.time.get_ticks() > self.globo_expira:
+    def _dibujar_globo(self, surface, texto, pos_centro_log, expira_en, es_rival=True):
+        if not texto or pygame.time.get_ticks() > expira_en:
             return
-        lbl = self.font_globo.render(texto, True, PALETA["blanco"])
-        pad_x, pad_y = 14, 7
+        lbl = self.font_globo.render(texto, True, MADERA["crema"])
+        pad_x, pad_y = self._ps(14), self._ps(7)
         w, h = lbl.get_width() + pad_x * 2, lbl.get_height() + pad_y * 2
         rect = pygame.Rect(0, 0, w, h)
-        rect.center = pos_centro
+        rect.center = (self._px(pos_centro_log[0]), self._py(pos_centro_log[1]))
 
-        pygame.draw.rect(surface, (0, 0, 0, 140), rect.move(3, 3), border_radius=10)
-        pygame.draw.rect(surface, PALETA["panel_oscuro"], rect, border_radius=10)
-        borde = PALETA["rojo_carta"] if es_rival else PALETA["dorado"]
-        pygame.draw.rect(surface, borde, rect, 2, border_radius=10)
+        limites = self._prect(self.rect_ventana.inflate(-28, -28))
+        rect.clamp_ip(limites)
+
+        radio = max(6, self._ps(10))
+        sombra = pygame.Surface(rect.size, pygame.SRCALPHA)
+        pygame.draw.rect(sombra, (10, 5, 2, 155), sombra.get_rect(), border_radius=radio)
+        surface.blit(sombra, rect.move(self._ps(3), self._ps(4)).topleft)
+
+        pygame.draw.rect(surface, MADERA["nogal_oscuro"], rect, border_radius=radio)
+        borde = MADERA["celeste_arg"] if es_rival else MADERA["bronce_brillo"]
+        grosor = max(1, self._ps(2))
+        pygame.draw.rect(surface, borde, rect, grosor, border_radius=radio)
+
+        punta = [
+            (rect.left + self._ps(16), rect.centery - self._ps(5)),
+            (rect.left - self._ps(7), rect.centery),
+            (rect.left + self._ps(16), rect.centery + self._ps(5)),
+        ]
+        pygame.draw.polygon(surface, MADERA["nogal_oscuro"], punta)
+        pygame.draw.lines(surface, borde, False, [punta[0], punta[1], punta[2]], grosor)
+
         surface.blit(lbl, lbl.get_rect(center=rect.center))
 
-    def _dibujar_pantalla_seleccion_flor(self, surface, pos_mouse):
-        vx, vy = self.rect_ventana.x, self.rect_ventana.y
-
-        titulo = self.font_titulo.render("TRUCO — CONFIGURACIÓN", True, PALETA["dorado"])
-        surface.blit(titulo, (vx + 24, vy + 18))
-
-        dibujar_boton_casino(
+    def _dibujar_botones_ventana(self, surface, pos_mouse_px):
+        _dibujar_boton_madera(
             surface,
-            self.btn_cerrar,
+            self._prect(self.btn_fullscreen),
+            "",
+            self.font_btn,
+            pos_mouse_px,
+            self._ps,
+            estilo="normal",
+            icono="fullscreen",
+        )
+        _dibujar_boton_madera(
+            surface,
+            self._prect(self.btn_cerrar),
             "X",
             self.font_btn,
-            pos_mouse,
+            pos_mouse_px,
+            self._ps,
             estilo="rojo",
-            activo=True,
         )
 
-        caja_modal = pygame.Rect(vx + 70, vy + 92, self.ancho - 140, 355)
-        dibujar_marco_grupo(
+    def _dibujar_pantalla_seleccion_flor(self, surface, pos_mouse_px):
+        vx, vy = self.rect_ventana.x, self.rect_ventana.y
+
+        titulo = self.font_titulo.render("TRUCO — MESA DE MADERA", True, MADERA["bronce_brillo"])
+        surface.blit(titulo, (self._px(vx + 24), self._py(vy + 18)))
+
+        self._dibujar_botones_ventana(surface, pos_mouse_px)
+
+        caja_modal = pygame.Rect(vx + 68, vy + 88, self.ancho - 136, 368)
+        caja_modal_px = self._prect(caja_modal)
+        _dibujar_panel_tallado(surface, caja_modal_px, self._ps, "Reglas de la Mesa", self.font_sub, activo=True)
+
+        pregunta = self.font_titulo.render("¿Querés jugar CON FLOR o SIN FLOR?", True, MADERA["crema"])
+        surface.blit(pregunta, pregunta.get_rect(center=(caja_modal_px.centerx, self._py(caja_modal.y + 44))))
+
+        self.rects_reglas_flor = []
+        radio_card = max(6, self._ps(9))
+
+        card_con = pygame.Rect(caja_modal.x + 28, caja_modal.y + 82, caja_modal.width - 56, 76)
+        card_con_px = self._prect(card_con)
+        hover_con = card_con_px.collidepoint(pos_mouse_px)
+        pygame.draw.rect(surface, (62, 36, 20) if hover_con else MADERA["nogal_oscuro"], card_con_px, border_radius=radio_card)
+        pygame.draw.rect(
             surface,
-            caja_modal,
-            "Reglas de la Mesa",
-            self.font_sub,
-            activo=True,
+            MADERA["mate_texto"] if hover_con else MADERA["mate_verde"],
+            card_con_px,
+            max(1, self._ps(2)) if hover_con else 1,
+            border_radius=radio_card,
         )
-
-        pregunta = self.font_titulo.render("¿Querés jugar CON FLOR o SIN FLOR?", True, PALETA["dorado"])
-        surface.blit(pregunta, pregunta.get_rect(center=(caja_modal.centerx, caja_modal.y + 46)))
-
-        card_con = pygame.Rect(caja_modal.x + 28, caja_modal.y + 82, caja_modal.width - 56, 72)
-        pygame.draw.rect(surface, PALETA["panel_oscuro"], card_con, border_radius=8)
-        pygame.draw.rect(surface, PALETA["verde_activo"], card_con, 1, border_radius=8)
-        lbl_c1 = self.font_texto.render("CON FLOR (3 cartas del mismo palo)", True, PALETA["verde_activo"])
+        lbl_c1 = self.font_texto.render("CON FLOR  (3 cartas del mismo palo)", True, MADERA["mate_texto"])
         lbl_c2 = self.font_sub.render(
             "Permite cantar Flor (3 pts), Contraflor (6 pts) o Contraflor al Resto.",
             True,
-            PALETA["texto_sec"],
+            MADERA["crema_suave"],
         )
-        surface.blit(lbl_c1, (card_con.x + 16, card_con.y + 13))
-        surface.blit(lbl_c2, (card_con.x + 16, card_con.y + 40))
+        surface.blit(lbl_c1, (card_con_px.x + self._ps(16), card_con_px.y + self._ps(14)))
+        surface.blit(lbl_c2, (card_con_px.x + self._ps(16), card_con_px.y + self._ps(42)))
+        self.rects_reglas_flor.append((card_con, "MODO_CON_FLOR"))
 
-        card_sin = pygame.Rect(caja_modal.x + 28, caja_modal.y + 168, caja_modal.width - 56, 72)
-        pygame.draw.rect(surface, PALETA["panel_oscuro"], card_sin, border_radius=8)
-        pygame.draw.rect(surface, PALETA["dorado_suave"], card_sin, 1, border_radius=8)
-        lbl_s1 = self.font_texto.render("SIN FLOR (Modalidad clásica)", True, PALETA["dorado"])
+        card_sin = pygame.Rect(caja_modal.x + 28, caja_modal.y + 172, caja_modal.width - 56, 76)
+        card_sin_px = self._prect(card_sin)
+        hover_sin = card_sin_px.collidepoint(pos_mouse_px)
+        pygame.draw.rect(surface, (62, 36, 20) if hover_sin else MADERA["nogal_oscuro"], card_sin_px, border_radius=radio_card)
+        pygame.draw.rect(
+            surface,
+            MADERA["bronce_brillo"] if hover_sin else MADERA["bronce_suave"],
+            card_sin_px,
+            max(1, self._ps(2)) if hover_sin else 1,
+            border_radius=radio_card,
+        )
+        lbl_s1 = self.font_texto.render("SIN FLOR  (Modalidad clásica)", True, MADERA["bronce_brillo"])
         lbl_s2 = self.font_sub.render(
             "Se juega únicamente con Envido, Real Envido, Falta Envido y Truco.",
             True,
-            PALETA["texto_sec"],
+            MADERA["crema_suave"],
         )
-        surface.blit(lbl_s1, (card_sin.x + 16, card_sin.y + 13))
-        surface.blit(lbl_s2, (card_sin.x + 16, card_sin.y + 40))
+        surface.blit(lbl_s1, (card_sin_px.x + self._ps(16), card_sin_px.y + self._ps(14)))
+        surface.blit(lbl_s2, (card_sin_px.x + self._ps(16), card_sin_px.y + self._ps(42)))
+        self.rects_reglas_flor.append((card_sin, "MODO_SIN_FLOR"))
 
         for rect, texto, _, estilo in self.botones_activos:
-            dibujar_boton_casino(
-                surface,
-                rect,
-                texto,
-                self.font_btn,
-                pos_mouse,
-                estilo=estilo,
-                activo=True,
-            )
+            _dibujar_boton_madera(surface, self._prect(rect), texto, self.font_btn, pos_mouse_px, self._ps, estilo=estilo)
+
+    def _actualizar_animaciones_mano_y_baza(self):
+        ahora = pygame.time.get_ticks()
+        dt = max(0.0, min(0.05, (ahora - self._ultimo_tick_frame) / 1000.0))
+        self._ultimo_tick_frame = ahora
+
+        # Suavizado continuo de elevación de cartas en mano (hover)
+        velocidad = 1.0 - math.exp(-dt * 20.0)
+        for i in range(len(self.hover_anim)):
+            objetivo = 1.0 if (i == self.carta_hover_idx and self.fase == "JUGADOR_TURNO") else 0.0
+            self.hover_anim[i] += (objetivo - self.hover_anim[i]) * velocidad
+            if abs(objetivo - self.hover_anim[i]) < 0.005:
+                self.hover_anim[i] = objetivo
+
+        # Resolver baza una vez que la carta terminó de aterrizar en la mesa
+        if self.pendiente_resolver_baza and not self.anim_cartas and ahora >= self.resolver_baza_en:
+            self._resolver_baza()
 
     def draw(self, surface):
         if not self.activo:
             return
 
-        pos_mouse = pygame.mouse.get_pos()
+        sw, sh = surface.get_size()
+        self._ultimo_surface_size = (sw, sh)
 
-        # Fondo atenuado modal
-        overlay = pygame.Surface((self.ancho_pantalla, self.alto_pantalla), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, 175))
-        surface.blit(overlay, (0, 0))
+        scale = min(sw / float(self.ancho_base), sh / float(self.alto_base))
+        scaled_w = max(1, int(round(self.ancho_base * scale)))
+        scaled_h = max(1, int(round(self.alto_base * scale)))
+        ox = (sw - scaled_w) // 2
+        oy = (sh - scaled_h) // 2
+
+        self._render_scale = scale
+        self._render_offset = (ox, oy)
+        self._actualizar_recursos_escala(scale)
+        self._actualizar_animaciones_mano_y_baza()
+
+        pos_mouse_log = self._a_coords_superficie(pygame.mouse.get_pos(), desde_display=True)
+        pos_mouse_px = (self._px(pos_mouse_log[0]), self._py(pos_mouse_log[1]))
+
+        # Fondo completo de madera oscura en toda la pantalla (sin franjas verdes de main.py)
+        surface.fill(MADERA["habitacion"])
+        if ox > 2:
+            pygame.draw.line(surface, MADERA["bronce_suave"], (ox - 1, 0), (ox - 1, sh), 1)
+            pygame.draw.line(surface, MADERA["bronce_suave"], (ox + scaled_w, 0), (ox + scaled_w, sh), 1)
 
         vx, vy = self.rect_ventana.x, self.rect_ventana.y
+        rect_ventana_px = self._prect(self.rect_ventana)
+        radio_ext = max(10, self._ps(15))
 
-        # 1. Gabinete exterior oscuro (#1e272e) con borde oro (#ffd32a) y paño verde (#073b1a)
-        pygame.draw.rect(surface, PALETA["panel_oscuro"], self.rect_ventana, border_radius=14)
-        pygame.draw.rect(surface, PALETA["dorado"], self.rect_ventana, 3, border_radius=14)
+        # 1. Marco exterior tallado en nogal con filete doble de bronce
+        sombra_mesa = pygame.Surface(rect_ventana_px.size, pygame.SRCALPHA)
+        pygame.draw.rect(sombra_mesa, (8, 4, 1, 190), sombra_mesa.get_rect(), border_radius=radio_ext + 1)
+        surface.blit(sombra_mesa, rect_ventana_px.move(self._ps(4), self._ps(6)).topleft)
 
-        pano = self.rect_ventana.inflate(-18, -18)
-        pygame.draw.rect(surface, PALETA["fondo_pano"], pano, border_radius=10)
-        pygame.draw.rect(surface, PALETA["dorado_suave"], pano, 1, border_radius=10)
+        pygame.draw.rect(surface, MADERA["nogal_oscuro"], rect_ventana_px, border_radius=radio_ext)
+        pygame.draw.rect(surface, MADERA["bronce"], rect_ventana_px, max(2, self._ps(3)), border_radius=radio_ext)
+
+        tablero_rect = self.rect_ventana.inflate(-18, -18)
+        tablero_px = self._prect(tablero_rect)
+        radio_tab = max(8, self._ps(11))
+        textura_tablero = _obtener_textura_tablero(tablero_px.width, tablero_px.height)
+
+        tablero_surf = pygame.Surface(tablero_px.size, pygame.SRCALPHA)
+        tablero_surf.blit(textura_tablero, (0, 0))
+        mascara = pygame.Surface(tablero_px.size, pygame.SRCALPHA)
+        pygame.draw.rect(mascara, (255, 255, 255, 255), mascara.get_rect(), border_radius=radio_tab)
+        tablero_surf.blit(mascara, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+        surface.blit(tablero_surf, tablero_px.topleft)
+
+        pygame.draw.rect(surface, MADERA["bronce_suave"], tablero_px, 1, border_radius=radio_tab)
 
         if self.fase == "SELECCION_FLOR":
-            self._dibujar_pantalla_seleccion_flor(surface, pos_mouse)
+            self._dibujar_pantalla_seleccion_flor(surface, pos_mouse_px)
             return
 
         self._actualizar_bot()
 
-        # Zona central estilo QGroupBox de RaspyPoker
-        zona_mesa = pygame.Rect(vx + 165, vy + 158, 430, 170)
-        dibujar_marco_grupo(
+        # Zona central de bazas tallada en madera
+        zona_mesa = pygame.Rect(vx + 166, vy + 158, 434, 174)
+        _dibujar_panel_tallado(
             surface,
-            zona_mesa,
+            self._prect(zona_mesa),
+            self._ps,
             "Mesa de Bazas",
             self.font_sub,
             activo=(self.fase == "JUGADOR_TURNO"),
         )
 
-        # 2. Encabezado y Marcador estilo LCD
-        titulo = self.font_titulo.render("TRUCO", True, PALETA["dorado"])
-        surface.blit(titulo, (vx + 24, vy + 16))
+        # 2. Encabezado y Anotador con Fósforos
+        titulo = self.font_titulo.render("TRUCO", True, MADERA["bronce_brillo"])
+        surface.blit(titulo, (self._px(vx + 24), self._py(vy + 15)))
 
-        caja_pts = pygame.Rect(vx + 245, vy + 14, 280, 30)
-        pygame.draw.rect(surface, PALETA["panel_oscuro"], caja_pts, border_radius=7)
-        pygame.draw.rect(surface, PALETA["dorado"], caja_pts, 2, border_radius=7)
-        txt_pts = self.font_sub.render(
-            f"TÚ: {self.pts_jugador}/{self.puntos_objetivo}   |   CRUPIER: {self.pts_bot}/{self.puntos_objetivo}",
-            True,
-            PALETA["verde_activo"],
+        caja_pts = pygame.Rect(vx + 188, vy + 12, 344, 46)
+        caja_pts_px = self._prect(caja_pts)
+        radio_caja = max(6, self._ps(8))
+        pygame.draw.rect(surface, MADERA["nogal_oscuro"], caja_pts_px, border_radius=radio_caja)
+        pygame.draw.rect(surface, MADERA["bronce"], caja_pts_px, max(1, self._ps(2)), border_radius=radio_caja)
+        pygame.draw.line(
+            surface,
+            MADERA["bronce_suave"],
+            (caja_pts_px.centerx, caja_pts_px.y + self._ps(6)),
+            (caja_pts_px.centerx, caja_pts_px.bottom - self._ps(6)),
+            1,
         )
-        surface.blit(txt_pts, txt_pts.get_rect(center=caja_pts.center))
 
-        mano_txt = "SOS MANO" if self.mano_es == "jugador" else "CRUPIER ES MANO"
-        col_mano = PALETA["verde_activo"] if self.mano_es == "jugador" else PALETA["cian_info"]
-        surface.blit(self.font_sub.render(mano_txt, True, col_mano), (vx + 540, vy + 21))
+        txt_j = self.font_sub.render(f"VOS: {self.pts_jugador}/{self.puntos_objetivo}", True, MADERA["mate_texto"])
+        surface.blit(txt_j, (caja_pts_px.x + self._ps(12), caja_pts_px.y + self._ps(5)))
+        _dibujar_fosforos(
+            surface,
+            caja_pts_px.x + self._ps(12),
+            caja_pts_px.y + self._ps(24),
+            self.pts_jugador,
+            MADERA["mate_texto"],
+            self._ps,
+        )
 
-        # Indicador de modalidad (CON FLOR / SIN FLOR)
-        badge_modo = pygame.Rect(vx + 24, vy + 46, 102, 24)
-        pygame.draw.rect(surface, PALETA["panel_oscuro"], badge_modo, border_radius=6)
-        borde_modo = PALETA["verde_activo"] if self.con_flor else PALETA["dorado_suave"]
-        col_modo = PALETA["verde_activo"] if self.con_flor else PALETA["texto_sec"]
-        pygame.draw.rect(surface, borde_modo, badge_modo, 1, border_radius=6)
+        txt_b = self.font_sub.render(
+            f"{self.nombre_rival.upper()}: {self.pts_bot}/{self.puntos_objetivo}",
+            True,
+            MADERA["celeste_arg"],
+        )
+        surface.blit(txt_b, (caja_pts_px.centerx + self._ps(12), caja_pts_px.y + self._ps(5)))
+        _dibujar_fosforos(
+            surface,
+            caja_pts_px.centerx + self._ps(12),
+            caja_pts_px.y + self._ps(24),
+            self.pts_bot,
+            MADERA["celeste_arg"],
+            self._ps,
+        )
+
+        mano_txt = "SOS MANO" if self.mano_es == "jugador" else f"MANO: {self.nombre_rival.upper()}"
+        col_mano = MADERA["mate_texto"] if self.mano_es == "jugador" else MADERA["celeste_arg"]
+        surface.blit(self.font_sub.render(mano_txt, True, col_mano), (self._px(vx + 544), self._py(vy + 22)))
+
+        badge_modo = pygame.Rect(vx + 24, vy + 45, 98, 22)
+        badge_modo_px = self._prect(badge_modo)
+        pygame.draw.rect(surface, MADERA["nogal_oscuro"], badge_modo_px, border_radius=max(4, self._ps(6)))
+        borde_modo = MADERA["mate_texto"] if self.con_flor else MADERA["bronce_suave"]
+        col_modo = MADERA["mate_texto"] if self.con_flor else MADERA["crema_suave"]
+        pygame.draw.rect(surface, borde_modo, badge_modo_px, 1, border_radius=max(4, self._ps(6)))
         lbl_modo = self.font_sub.render("CON FLOR" if self.con_flor else "SIN FLOR", True, col_modo)
-        surface.blit(lbl_modo, lbl_modo.get_rect(center=badge_modo.center))
+        surface.blit(lbl_modo, lbl_modo.get_rect(center=badge_modo_px.center))
 
         if self.nivel_truco > 0:
-            badge_t = pygame.Rect(vx + 132, vy + 46, 165, 24)
-            pygame.draw.rect(surface, PALETA["panel_oscuro"], badge_t, border_radius=6)
-            pygame.draw.rect(surface, PALETA["dorado"], badge_t, 2, border_radius=6)
+            badge_t = pygame.Rect(vx + 188, vy + 63, 176, 22)
+            badge_t_px = self._prect(badge_t)
+            pygame.draw.rect(surface, MADERA["nogal_oscuro"], badge_t_px, border_radius=max(4, self._ps(6)))
+            pygame.draw.rect(surface, MADERA["bronce_brillo"], badge_t_px, 1, border_radius=max(4, self._ps(6)))
             lbl_t = self.font_sub.render(
                 f"{self._nombre_truco(self.nivel_truco)} ({self._puntos_truco_actual()} pts)",
                 True,
-                PALETA["dorado"],
+                MADERA["bronce_brillo"],
             )
-            surface.blit(lbl_t, lbl_t.get_rect(center=badge_t.center))
+            surface.blit(lbl_t, lbl_t.get_rect(center=badge_t_px.center))
 
-        # Botón cerrar unificado
-        dibujar_boton_casino(
-            surface,
-            self.btn_cerrar,
-            "X",
-            self.font_btn,
-            pos_mouse,
-            estilo="rojo",
-            activo=True,
-        )
+        self._dibujar_botones_ventana(surface, pos_mouse_px)
 
-        # 3. Mano del Crupier
-        col_crupier = PALETA["verde_activo"] if self.fase == "BOT_TURNO" else PALETA["dorado"]
-        surface.blit(self.font_sub.render("CRUPIER", True, col_crupier), (vx + 42, vy + 74))
+        # 3. Mano del Argentino (con dorsos de la bandera de Argentina)
+        col_rival = MADERA["celeste_arg"] if self.fase == "BOT_TURNO" else MADERA["bronce_brillo"]
+        surface.blit(self.font_sub.render(self.nombre_rival.upper(), True, col_rival), (self._px(vx + 40), self._py(vy + 76)))
         for i in range(len(self.mano_bot)):
-            r_bot = pygame.Rect(vx + 40 + i * 44, vy + 94, 56, 82)
+            r_bot = pygame.Rect(vx + 38 + i * 44, vy + 96, 56, 82)
             self._dibujar_dorso(surface, r_bot)
 
-        # 4. Las 3 Bazas
+        # 4. Las 3 Bazas (oculta cartas mientras siguen volando en anim_cartas)
+        en_vuelo = {(a["baza_idx"], a["quien"]) for a in self.anim_cartas}
         for idx in range(3):
-            slot_x = vx + 195 + idx * 125
+            slot_x = vx + 195 + idx * 126
             baza = self.bazas[idx]
 
-            col_baza = PALETA["texto_sec"]
+            col_baza = MADERA["crema_suave"]
             if baza["ganador"] == "jugador":
-                col_baza = PALETA["verde_activo"]
+                col_baza = MADERA["mate_texto"]
             elif baza["ganador"] == "bot":
-                col_baza = PALETA["rojo_carta"]
+                col_baza = MADERA["vino_texto"]
             elif baza["ganador"] == "empate":
-                col_baza = PALETA["cian_info"]
+                col_baza = MADERA["celeste_arg"]
 
             lbl_b = self.font_sub.render(f"{idx + 1}ª BAZA", True, col_baza)
-            surface.blit(lbl_b, (slot_x + 12, vy + 168))
+            surface.blit(lbl_b, (self._px(slot_x + 12), self._py(vy + 168)))
 
-            guia = pygame.Rect(slot_x, vy + 186, 80, 130)
-            surface.blit(obtener_sprite_carta_vacia(guia.width, guia.height), guia.topleft)
+            guia_px = self._prect(pygame.Rect(slot_x, vy + 188, 80, 130))
+            surface.blit(_obtener_ranura_madera(guia_px.width, guia_px.height), guia_px.topleft)
 
-            if baza["bot"] is not None:
-                self._dibujar_carta(surface, baza["bot"], pygame.Rect(slot_x, vy + 186, 66, 98), en_mesa=True)
-            if baza["jugador"] is not None:
-                self._dibujar_carta(surface, baza["jugador"], pygame.Rect(slot_x + 14, vy + 218, 66, 98), en_mesa=True)
+            if baza["bot"] is not None and (idx, "bot") not in en_vuelo:
+                self._dibujar_carta(
+                    surface,
+                    baza["bot"],
+                    pygame.Rect(slot_x, vy + 188, 66, 98),
+                    en_mesa=True,
+                    angulo=baza.get("rot_b", 0.0),
+                )
+            if baza["jugador"] is not None and (idx, "jugador") not in en_vuelo:
+                self._dibujar_carta(
+                    surface,
+                    baza["jugador"],
+                    pygame.Rect(slot_x + 14, vy + 220, 66, 98),
+                    en_mesa=True,
+                    angulo=baza.get("rot_j", 0.0),
+                )
 
-        # Indicadores de Flor y Envido (solo cuando ya terminó de repartir)
+        # Indicadores de Flor y Envido
         if self.fase != "BARAJANDO":
             todas_j = self._todas_cartas_jugador()
             if self.con_flor and self._tiene_flor(todas_j):
                 pts_flor_j = self._calcular_flor(todas_j)
-                caja_flor = pygame.Rect(vx + 608, vy + 264, 128, 28)
-                pygame.draw.rect(surface, PALETA["panel_oscuro"], caja_flor, border_radius=7)
-                pygame.draw.rect(surface, PALETA["verde_activo"], caja_flor, 1, border_radius=7)
-                lbl_flor = self.font_sub.render(f"Tu Flor: {pts_flor_j}", True, PALETA["verde_activo"])
-                surface.blit(lbl_flor, lbl_flor.get_rect(center=caja_flor.center))
+                caja_flor_px = self._prect(pygame.Rect(vx + 612, vy + 266, 130, 28))
+                pygame.draw.rect(surface, MADERA["nogal_oscuro"], caja_flor_px, border_radius=max(5, self._ps(7)))
+                pygame.draw.rect(surface, MADERA["mate_texto"], caja_flor_px, 1, border_radius=max(5, self._ps(7)))
+                lbl_flor = self.font_sub.render(f"Tu Flor: {pts_flor_j}", True, MADERA["mate_texto"])
+                surface.blit(lbl_flor, lbl_flor.get_rect(center=caja_flor_px.center))
 
             pts_env_j = self._calcular_envido(todas_j)
-            caja_env = pygame.Rect(vx + 608, vy + 298, 128, 28)
-            pygame.draw.rect(surface, PALETA["panel_oscuro"], caja_env, border_radius=7)
-            pygame.draw.rect(surface, PALETA["dorado_suave"], caja_env, 1, border_radius=7)
-            lbl_env = self.font_sub.render(f"Tu Envido: {pts_env_j}", True, PALETA["dorado"])
-            surface.blit(lbl_env, lbl_env.get_rect(center=caja_env.center))
+            caja_env_px = self._prect(pygame.Rect(vx + 612, vy + 300, 130, 28))
+            pygame.draw.rect(surface, MADERA["nogal_oscuro"], caja_env_px, border_radius=max(5, self._ps(7)))
+            pygame.draw.rect(surface, MADERA["bronce"], caja_env_px, 1, border_radius=max(5, self._ps(7)))
+            lbl_env = self.font_sub.render(f"Tu Envido: {pts_env_j}", True, MADERA["bronce_brillo"])
+            surface.blit(lbl_env, lbl_env.get_rect(center=caja_env_px.center))
 
-        # 5. Barra de mensajes de estado
-        barra = pygame.Rect(vx + 24, vy + 336, self.ancho - 48, 30)
-        borde_barra = PALETA["verde_activo"] if self.fase in ("FIN_MANO", "FIN_PARTIDA") else PALETA["dorado_suave"]
-        pygame.draw.rect(surface, PALETA["panel_oscuro"], barra, border_radius=7)
-        pygame.draw.rect(surface, borde_barra, barra, 1, border_radius=7)
-        txt_msg = self.font_texto.render(self.mensaje, True, PALETA["blanco"])
-        surface.blit(txt_msg, (barra.x + 12, barra.y + 6))
+        # 5. Barra de mensajes tallada
+        barra_px = self._prect(pygame.Rect(vx + 24, vy + 340, self.ancho - 48, 30))
+        borde_barra = MADERA["mate_texto"] if self.fase in ("FIN_MANO", "FIN_PARTIDA") else MADERA["bronce_suave"]
+        pygame.draw.rect(surface, MADERA["nogal_oscuro"], barra_px, border_radius=max(5, self._ps(7)))
+        pygame.draw.rect(surface, borde_barra, barra_px, 1, border_radius=max(5, self._ps(7)))
+        txt_msg = self.font_texto.render(self.mensaje, True, MADERA["crema"])
+        surface.blit(txt_msg, (barra_px.x + self._ps(12), barra_px.y + self._ps(6)))
 
-        # 6. Botones de acción contextuales (estilo RaspyPoker)
+        # 6. Botones de acción contextuales
         for rect, texto, _, estilo in self.botones_activos:
-            dibujar_boton_casino(
-                surface,
-                rect,
-                texto,
-                self.font_btn,
-                pos_mouse,
-                estilo=estilo,
-                activo=True,
-            )
+            _dibujar_boton_madera(surface, self._prect(rect), texto, self.font_btn, pos_mouse_px, self._ps, estilo=estilo)
 
-        # 7. Mano del jugador (con PNGs originales de cartas_españolas)
+        # 7. Mano del jugador con elevación interpolada fluida
         self.rects_mano_jugador = []
         n = len(self.mano_jugador)
         if n > 0:
             espacio = 98
-            # Anclado al ancho fijo de 3 cartas para que no salte mientras llegan una por una
-            total_w = 2 * espacio + 82
+            total_w = (n - 1) * espacio + 82
             inicio_x = vx + (self.ancho - total_w) // 2
-            base_y = vy + 418
+            base_y = vy + 422
 
             for i, carta in enumerate(self.mano_jugador):
-                hover = (i == self.carta_hover_idx and self.fase == "JUGADOR_TURNO")
-                offset_y = -14 if hover else 0
-                r_carta = pygame.Rect(inicio_x + i * espacio, base_y + offset_y, 82, 122)
-                self.rects_mano_jugador.append(r_carta)
-                self._dibujar_carta(surface, carta, r_carta, en_mesa=False, resaltada=hover)
+                r_base = pygame.Rect(inicio_x + i * espacio, base_y, 82, 122)
+                self.rects_mano_jugador.append(r_base)
 
-        # 8. Animación visual de barajado (riffle shuffle) y reparto 1 a 1
+                h_val = self.hover_anim[i] if i < len(self.hover_anim) else 0.0
+                h_ease = 1.0 - (1.0 - h_val) ** 3
+                lift_y = -16.0 * h_ease
+                escala_h = 1.0 + 0.045 * h_ease
+                w_h = int(round(82 * escala_h))
+                h_h = int(round(122 * escala_h))
+                r_draw = pygame.Rect(
+                    int(round(r_base.centerx - w_h * 0.5)),
+                    int(round(r_base.centery - h_h * 0.5 + lift_y)),
+                    w_h,
+                    h_h,
+                )
+                ang_h = (i - (n - 1) * 0.5) * 2.2 * h_ease
+                self._dibujar_carta(
+                    surface,
+                    carta,
+                    r_draw,
+                    en_mesa=False,
+                    resaltada=(h_val > 0.35),
+                    angulo=ang_h,
+                    elevacion=0.35 * h_ease,
+                )
+
+        # 8. Animación visual de barajado y reparto
         if self.fase == "BARAJANDO":
             self._actualizar_y_dibujar_shuffle(surface)
 
-        # 9. Animación de carta recién jugada
-        if self.anim_carta:
+        # 9. Animación fluida de cartas volando hacia la mesa
+        if self.anim_cartas:
             ahora = pygame.time.get_ticks()
-            t = (ahora - self.anim_carta["t0"]) / self.anim_carta["dur"]
-            if t >= 1.0:
-                self.anim_carta = None
-            else:
-                ease = 1 - (1 - t) ** 3
-                ix, iy = self.anim_carta["inicio"]
-                dx, dy = self.anim_carta["destino"]
-                cx = int(ix + (dx - ix) * ease)
-                cy = int(iy + (dy - iy) * ease)
-                ang = self.anim_carta.get("rot_ini", 0.0) * (1.0 - ease)
+            activas = []
+            for anim in self.anim_cartas:
+                t = (ahora - anim["t0"]) / float(anim["dur"])
+                if t >= 1.0:
+                    continue
+
+                # Ease-out cuártico + arco de elevación física
+                ease = 1.0 - (1.0 - t) ** 4
+                arco = math.sin(t * math.pi)
+
+                ix, iy = anim["inicio"]
+                dx, dy = anim["destino"]
+                wi, hi = anim["size_ini"]
+                wf, hf = anim["size_fin"]
+
+                escala_vuelo = 1.0 + 0.11 * arco
+                w_cur = (wi + (wf - wi) * ease) * escala_vuelo
+                h_cur = (hi + (hf - hi) * ease) * escala_vuelo
+
+                # Giro de volteo si viene de la mano oculta del rival
+                mostrar_dorso = False
+                if anim.get("voltear", False) and t < 0.42:
+                    fase_flip = t / 0.42
+                    factor_x = max(0.16, abs(math.cos(fase_flip * math.pi)))
+                    w_cur *= factor_x
+                    mostrar_dorso = fase_flip < 0.5
+
+                cx = ix + (dx - ix) * ease + (wi + (wf - wi) * ease) * 0.5
+                cy = iy + (dy - iy) * ease + (hi + (hf - hi) * ease) * 0.5 - 18.0 * arco
+                ang = anim["rot_ini"] + (anim["rot_fin"] - anim["rot_ini"]) * ease
+
+                rect_vuelo = pygame.Rect(
+                    int(round(cx - w_cur * 0.5)),
+                    int(round(cy - h_cur * 0.5)),
+                    max(6, int(round(w_cur))),
+                    max(10, int(round(h_cur))),
+                )
                 self._dibujar_carta(
                     surface,
-                    self.anim_carta["carta"],
-                    pygame.Rect(cx, cy, 66, 98),
+                    anim["carta"],
+                    rect_vuelo,
                     en_mesa=True,
                     angulo=ang,
+                    elevacion=arco,
+                    mostrar_dorso=mostrar_dorso,
                 )
+                activas.append(anim)
+            self.anim_cartas = activas
 
-        # 10. Globos de diálogo de cantos
-        self._dibujar_globo(surface, self.globo_bot, (vx + 310, vy + 122), es_rival=True)
-        self._dibujar_globo(surface, self.globo_jugador, (vx + 635, vy + 455), es_rival=False)
+        # 10. Globos de diálogo independientes
+        self._dibujar_globo(surface, self.globo_bot, (vx + 305, vy + 124), self.globo_bot_expira, es_rival=True)
+        self._dibujar_globo(surface, self.globo_jugador, (vx + 640, vy + 462), self.globo_jugador_expira, es_rival=False)
 
         # 11. Textos flotantes de puntos
-        self.flotantes.draw(surface)
+        self.flotantes.draw(surface, self._px, self._py, self._ps)
 
 
-# --- PRUEBA INDEPENDIENTE DEL TRUCO ---
+# --- PRUEBA INDEPENDIENTE DEL TRUCO (PANTALLA COMPLETA NATIVA F11 / ALT+ENTER) ---
 if __name__ == "__main__":
+    os.environ.setdefault("SDL_VIDEO_HIGHDPI_DISABLED", "0")
     pygame.init()
-    pantalla = pygame.display.set_mode((800, 600))
-    pygame.display.set_caption("Prueba Independiente - Truco")
+    pantalla = pygame.display.set_mode((800, 600), pygame.RESIZABLE)
+    pygame.display.set_caption("Truco - Mesa de Madera")
     reloj = pygame.time.Clock()
 
     truco = MinijuegoTruco(800, 600)
@@ -1555,12 +2268,17 @@ if __name__ == "__main__":
     try:
         while ejecutando:
             reloj.tick(60)
-            pantalla.fill(PALETA["fondo_pano"])
+            pantalla.fill(MADERA["habitacion"])
 
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     ejecutando = False
-                truco.manejar_evento(event)
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+                    truco._alternar_pantalla_completa()
+                    pantalla = pygame.display.get_surface()
+                else:
+                    truco.manejar_evento(event)
+                    pantalla = pygame.display.get_surface()
 
             if not truco.activo:
                 ejecutando = False

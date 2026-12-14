@@ -95,7 +95,7 @@ class SistemaLuces:
         self._fr = np.zeros(0, dtype=np.float32)
         self._fon = np.zeros(0, dtype=np.float32)
         self._fpar = np.zeros(0, dtype=np.float32)
-        self._fdes = np.zeros(0, dtype=np.float32)
+        self._fdes = (self._fx + self._fy) * 0.015
         self._preparado = False
 
     def invalidar(self):
@@ -110,6 +110,7 @@ class SistemaLuces:
             arr[i, 2] = r.right
             arr[i, 3] = r.bottom
         self.oclusores = arr
+        self._preparado = False
 
     def _radio_bajo(self, radio, nivel):
         return max(4, int(round(radio * (1.0 + nivel * PASO_NIVEL) / self.escala)))
@@ -236,16 +237,21 @@ class SistemaLuces:
         self._luces = luces
         self._texs = []
         self._radios = []
-        for luz in luces:
+        for i, luz in enumerate(luces):
             color = tuple(luz.color)
             texs = []
             radios = []
+            proyecta = getattr(luz, "proyecta_sombras", True)
+            wx_luz = float(px[i])
+            wy_luz = float(py[i])
             for k in range(-NIVEL_MAX, NIVEL_MAX + 1):
                 r = self._radio_bajo(luz.radio, k)
-                texs.append(self._textura_foco(r, color))
+                tex = self._textura_foco(r, color)
+                if proyecta:
+                    sombr = self._sombrear(tex, r, wx_luz, wy_luz)
+                    tex = sombr.copy() if sombr is not tex else tex
+                texs.append(tex)
                 radios.append(r)
-                if getattr(luz, "proyecta_sombras", True):
-                    self._scratch(r * 2)
             self._texs.append(texs)
             self._radios.append(radios)
 
@@ -294,7 +300,6 @@ class SistemaLuces:
         mx = (ax + bx) * 0.5
         my = (ay + by) * 0.5
 
-        # Evitar que el punto medio colapse en (0, 0) si A y B son simétricos
         dist_m = np.hypot(mx, my)
         degen = dist_m < 1e-2
         if np.any(degen):
@@ -341,8 +346,15 @@ class SistemaLuces:
         for wx, wy, tex in self._estaticas:
             sx = int(round((wx - offset_x) / e))
             sy = int(round((wy - offset_y) / e))
-            if sx < wb and sy < hb and sx + tex.get_width() > 0 and sy + tex.get_height() > 0:
-                cap.blit(tex, (sx, sy), special_flags=add)
+            tw, th = tex.get_size()
+            if sx >= wb or sy >= hb or sx + tw <= 0 or sy + th <= 0:
+                continue
+            ax = max(0, -sx)
+            ay = max(0, -sy)
+            aw_clip = min(tw, wb - sx) - ax
+            ah_clip = min(th, hb - sy) - ay
+            if aw_clip > 0 and ah_clip > 0:
+                cap.blit(tex, (sx + ax, sy + ay), area=(ax, ay, aw_clip, ah_clip), special_flags=add)
 
         if self._fx.size:
             t_ms = pygame.time.get_ticks()
@@ -356,6 +368,7 @@ class SistemaLuces:
                 niv = np.clip(np.rint(var / PASO_NIVEL), -NIVEL_MAX, NIVEL_MAX).astype(np.int32) + NIVEL_MAX
                 lista = idx.tolist()
                 niveles = niv.tolist()
+                lote_luces = []
                 for j in range(len(lista)):
                     i = lista[j]
                     luz = self._luces[i]
@@ -364,13 +377,11 @@ class SistemaLuces:
                     k = niveles[j]
                     tex = self._texs[i][k]
                     r = self._radios[i][k]
-                    wx = float(self._fx[i])
-                    wy = float(self._fy[i])
-                    if luz.proyecta_sombras:
-                        tex = self._sombrear(tex, r, wx, wy)
-                    sx = int(round((wx - offset_x) / e)) - r
-                    sy = int(round((wy - offset_y) / e)) - r
-                    cap.blit(tex, (sx, sy), special_flags=add)
+                    sx = int(round((float(self._fx[i]) - offset_x) / e)) - r
+                    sy = int(round((float(self._fy[i]) - offset_y) / e)) - r
+                    lote_luces.append((tex, (sx, sy), None, add))
+                if lote_luces:
+                    cap.blits(lote_luces, doreturn=False)
 
         if self.capa_alta is not None:
             if self.suavizado:

@@ -8,7 +8,17 @@ os.environ["SDL_VIDEO_HIGHDPI_DISABLED"] = "0"
 
 import pygame
 import constantes
-from src.entities import Jugador, NPC, ObjetoInteractuable, PuertaInteractuable, Objeto, Pared, ParedVertical, Ventana
+from src.entities import (
+    Jugador,
+    NPC,
+    NPCJugador,
+    ObjetoInteractuable,
+    PuertaInteractuable,
+    Objeto,
+    Pared,
+    ParedVertical,
+    Ventana,
+)
 from src.ui import CajaDialogo
 from src.ajustes import MenuAjustes, detectar_resolucion_maxima, crear_ventana_hd
 from src.prestamos import SistemaPrestamos
@@ -36,8 +46,6 @@ from src.billetera import (
     borrar_slot,
 )
 from src.truco import MinijuegoTruco
-
-
 from src.carioca import iniciar_carioca
 
 # =====================================================================
@@ -49,10 +57,17 @@ NOMBRES_MINIJUEGOS = {
     "poker": "Mesa de Póker",
     "tragamonedas": "Tragamonedas",
     "ruleta_rusa": "Ruleta Rusa",
-    "ajedrez": "Mesa de Ajedrez",
+    "ajedrez": "Ajedrez",
     "backrooms": "Backrooms",
     "truco": "Mesa de Truco",
     "carioca": "Mesa de Carioca",
+}
+
+ETIQUETAS_MINIJUEGOS_NPC = {
+    "truco": "Jugar Truco [J]",
+    "ajedrez": "Jugar Ajedrez [J]",
+    "poker": "Jugar Póker [J]",
+    "carioca": "Jugar Carioca [J]",
 }
 
 pygame.init()
@@ -75,8 +90,45 @@ sistema_sombras = SistemaSombras()
 sistema_particulas = SistemaParticulas(por_fuente=8)
 sistema_sonido = SistemaSonidoPosicional(carpeta_audios="assets/sonidos")
 
+# =====================================================================
+# MÚSICA DE FONDO (streaming liviano en hilo separado)
+# =====================================================================
+RUTA_MUSICA_CASINO = os.path.join("assets", "sonidos", "in_a_silent_way.ogg")
+VOL_MUSICA_BASE = 0.28
+_musica_cargada = False
+
+
+def iniciar_musica_fondo():
+    global _musica_cargada
+    ruta = RUTA_MUSICA_CASINO
+    if not os.path.exists(ruta):
+        alt_mp3 = os.path.join("assets", "sonidos", "in_a_silent_way.mp3")
+        if os.path.exists(alt_mp3):
+            ruta = alt_mp3
+        else:
+            return
+    try:
+        pygame.mixer.music.load(ruta)
+        vol = getattr(menu_ajustes, "vol_musica", VOL_MUSICA_BASE)
+        pygame.mixer.music.set_volume(vol)
+        pygame.mixer.music.play(loops=-1, fade_ms=1800)
+        _musica_cargada = True
+    except pygame.error as e:
+        print(f"No se pudo cargar la música de fondo: {e}")
+
+
+def actualizar_volumen_musica(en_sala_oculta=False):
+    if not _musica_cargada:
+        return
+    vol = getattr(menu_ajustes, "vol_musica", VOL_MUSICA_BASE)
+    if en_sala_oculta:
+        vol *= 0.35
+    pygame.mixer.music.set_volume(max(0.0, min(1.0, vol)))
+
+
 _CACHE_FUENTES_MAIN = {}
 _CACHE_HUD_SURFS = {}
+_CACHE_HUD_TEXTO = {"clave": None, "surf": None, "ancho": 0}
 
 
 def iniciar_truco(superficie, volumen_sfx=0.85):
@@ -197,6 +249,14 @@ def pantalla_seleccion_partida():
     """Muestra las 3 ranuras de guardado en resolución HD nativa."""
     global ventana
     t_inicio_menu = pygame.time.get_ticks()
+    mapa_teclas_slot = {
+        pygame.K_1: 1,
+        pygame.K_2: 2,
+        pygame.K_3: 3,
+        pygame.K_KP1: 1,
+        pygame.K_KP2: 2,
+        pygame.K_KP3: 3,
+    }
 
     while True:
         reloj.tick(menu_ajustes.fps if menu_ajustes.fps > 0 else 0)
@@ -322,42 +382,59 @@ def pantalla_seleccion_partida():
                 elif event.key == pygame.K_ESCAPE:
                     if pygame.time.get_ticks() - t_inicio_menu > 450:
                         return None
-                elif event.key in (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_KP1, pygame.K_KP2, pygame.K_KP3):
-                    slot_id = int(event.unicode)
+                elif event.key in mapa_teclas_slot:
+                    slot_id = mapa_teclas_slot[event.key]
                     seleccionar_slot(slot_id)
                     return slots[slot_id] if slots[slot_id] is not None else nueva_partida(slot_id)
 
 
 ### SECCION DE OBJETOS ###
 
-mesa_ajedrez = ObjetoInteractuable(
-    x=880, y=550,
-    nombre="Mesa de Ajedrez",
-    nombre_imagen="tablero_ajedrez.png",
-    ancho=64, alto=64,
-    tipo_minijuego="ajedrez",
-)
-mesa_poker = ObjetoInteractuable(
-    x=750, y=200,
-    nombre="Mesa de Póker",
-    nombre_imagen="mesa_cartas.png",
-    ancho=220, alto=120,
-    tipo_minijuego="poker",
-)
+# Mesas de Póker (cada coordenada genera 1 mesa individual)
+coords_mesas_poker = [
+    (750, 200),
+    (1300, 200),
+]
 
+mesas_poker = []
+for px, py in coords_mesas_poker:
+    mp = ObjetoInteractuable(
+        x=px, y=py,
+        nombre="Mesa de Póker",
+        nombre_imagen="mesa_cartas.png",
+        ancho=220, alto=120,
+        tipo_minijuego="poker",
+    )
+    mesas_poker.append(mp)
+
+# Tragamonedas (cada coordenada genera 1 central + 1 a 50px a la izquierda + 1 a 50px a la derecha)
 img_traga_raw = pygame.image.load(os.path.join("assets", "tragaPERRAS.png"))
 w_traga, h_traga = img_traga_raw.get_size()
-alto_traga = 74
+alto_traga = 84
 ancho_traga = max(1, round(w_traga * (alto_traga / h_traga)))
 
-tragamonedas_1 = ObjetoInteractuable(
-    x=750, y=750,
-    nombre="Tragamonedas",
-    nombre_imagen="tragaPERRAS.png",
-    ancho=ancho_traga,
-    alto=alto_traga,
-    tipo_minijuego="tragamonedas",
-)
+coords_tragamonedas = [
+    (750, 750),
+    (750, 850),
+]
+
+tragamonedas = []
+for idx, (tx, ty) in enumerate(coords_tragamonedas):
+    for offset_traga_x in (-50, 0, 50):
+        t = ObjetoInteractuable(
+            x=tx + offset_traga_x,
+            y=ty,
+            nombre="Tragamonedas",
+            nombre_imagen="tragaPERRAS.png",
+            ancho=ancho_traga,
+            alto=alto_traga,
+            tipo_minijuego="tragamonedas",
+        )
+        t.agregar_luz(radio=185, color=(245, 248, 255), parpadeo=True)
+        # Una sola fuente de sonido centrada evita que las 6 máquinas saturen SDL_mixer
+        if idx == 0 and offset_traga_x == 0:
+            t.agregar_sonido("tragamonedas_loop.wav", radio=380, vol_max=0.65)
+        tragamonedas.append(t)
 
 # Puerta 1: Casino principal (conectada a la Ruleta Rusa)
 puerta_baño = PuertaInteractuable(
@@ -386,27 +463,30 @@ coords_mesas = [
     (400, 900),
     (400, 800),
     (400, 700),
+    (100, 300),
+    (100, 200),
+    (100, 100),
+    (400, 300),
+    (400, 200),
+    (400, 100),
 ]
 
 mesas_y_sillas = []
 for mx, my in coords_mesas:
-    m = Objeto(x=mx, y=my, nombre="Mesa", nombre_imagen="mesa.png", ancho=95, alto=95)
+    m = Objeto(x=mx, y=my, nombre="Mesa", nombre_imagen="mesa.png", ancho=130, alto=130)
 
-    s_izq = Objeto(x=mx, y=my, nombre="Silla", nombre_imagen="silla.png", ancho=95, alto=95)
+    s_izq = Objeto(x=mx, y=my, nombre="Silla", nombre_imagen="silla.png", ancho=130, alto=130)
     dx_izq = (m.hitbox.left - 10) - s_izq.hitbox.right
     s_izq.shape.x += dx_izq
     s_izq.hitbox.x += dx_izq
 
-    s_der = Objeto(x=mx, y=my, nombre="Silla", nombre_imagen="silla.png", ancho=95, alto=95)
+    s_der = Objeto(x=mx, y=my, nombre="Silla", nombre_imagen="silla.png", ancho=130, alto=130)
     s_der.image = pygame.transform.flip(s_der.image, True, False)
     dx_der = (m.hitbox.right + 10) - s_der.hitbox.left
     s_der.shape.x += dx_der
     s_der.hitbox.x += dx_der
 
     mesas_y_sillas.extend([m, s_izq, s_der])
-
-tragamonedas_1.agregar_luz(radio=185, color=(245, 248, 255), parpadeo=True)
-tragamonedas_1.agregar_sonido("tragamonedas_loop.wav", radio=340, vol_max=0.7)
 
 
 #### SECCION DE SUELOS Y PAREDES ####
@@ -441,6 +521,7 @@ pared_vert_abajo = ParedVertical(484, 560, 16, 440, "pared_vertical.png", alto_c
 pared_sala_norte = Pared(1000, 390, 500, 110, "pared.png")
 pared_sala_vert_arriba = ParedVertical(984, 390, 16, 260, "pared_vertical.png", alto_colision=150)
 pared_sala_vert_abajo = ParedVertical(984, 790, 16, 210, "pared_vertical.png", alto_colision=210)
+PAREDES_SALA_OCULTA = (pared_sala_norte, pared_sala_vert_arriba, pared_sala_vert_abajo)
 
 # Evita que pared_sala_norte tape la segunda puerta al empatar ambos en bottom=500
 puerta_baño_backrooms.hitbox.bottom = pared_sala_norte.hitbox.bottom + 2
@@ -462,41 +543,82 @@ RECT_VISUAL_SALA_OCULTA = pygame.Rect(984, 390, 516, 610)
 
 # --- LUCES DEL MAPA ---
 luz_salon_casino = ZonaLuz(x=0, y=-120, ancho=500, alto=1120, color=(135, 130, 115), difuminado=45)
-
-luz_prueba_500 = Luz(x=500, y=500, radio=240, color=(255, 225, 160), parpadeo=False)
-luz_prueba_501 = Luz(x=1000, y=1000, radio=240, color=(255, 225, 160), parpadeo=False)
-luz_prueba_502 = Luz(x=1000, y=500, radio=240, color=(255, 225, 160), parpadeo=False)
 luz_sala_oculta = Luz(x=1250, y=750, radio=300, color=(255, 215, 150), parpadeo=False)
-
-luces_mapa = [luz_salon_casino, luz_prueba_500, luz_prueba_501, luz_prueba_502, luz_sala_oculta]
+luz_baño = Luz(x=1025, y=3, radio=300, color=(255, 215, 150), parpadeo=True)
+luces_mapa = [luz_salon_casino, luz_sala_oculta, luz_baño]
 sonidos_mapa = []
 
 #### NPCS ####
 pelao_qliao = NPC(
-    400, 300,
+    550, 600,
     "Pelao qliao",
-    "personaje_frontal.png",
-    "Eres el Pelao, un croupier gruñón y desconfiado de un casino en Concepción, Chile. Recuerda todo lo que te dice el jugador y responde en máximo 3 oraciones con jerga chilena.",
+    "calvo.png",
+    "eres un pelao, bastante, mala persona, un guardia, dentro de un casino, que solamente te responde mal, o muy poco, sin ninguna groseria, pero a veces te responde solo con... nisiquiera te quiere responder, y recordaras todo lo que dice el jugador, a veces podria hablar mucho pero no es tan frecuente, depende de con la amabilidad que le hable",
+)
+pelao_qliao_gemelo = NPC(
+    550, 370,
+    "Pelao qliao (Gemelo)",
+    "calvo.png",
+    "eres un pelao, bastante, mala persona, un guardia, dentro de un casino, que solamente te responde mal, o muy poco, sin ninguna groseria, pero a veces te responde solo con... nisiquiera te quiere responder, y recordaras todo lo que dice el jugador, a veces podria hablar mucho pero no es tan frecuente, depende de con la amabilidad que le hable",
 )
 
 don_lucho = NPC(
-    650, 300,
+    750, 130,
     "Don Lucho",
-    "personaje_frontal.png",
-    "Eres Don Lucho, un barman simpático y copuchento de un casino en Concepción, super sabio, sabe todo lo que le puedas llegar a preguntar, menos sobre su ex, Chile. Recuerda todo lo que te dice el jugador y responde en máximo 3 oraciones con jerga chilena.",
+    "Don_Lucho.png",
+    "eres don lucho, un crack, jugador de poker, y tambien crupier, que jugara contigo cuando quieras joder, aunque eres amable, educado, y eso crack ",
+)
+don_gustavo = NPC(
+    1300, 130,
+    "Don Lucho",
+    "Don_Gustavo.png",
+    "Eres don gustavo, una de comienzas todas las frases con, my name is gustavo, but you can call me sus, eres crupier de un casino, y te gusta agarrar pal webeo a la gente .",
+)
+argentino = NPCJugador(
+    1450, 550,
+    "Argentino",
+    "argentino.png",
+    "Eres un argentino fanático a muerte del Truco, bien chamuyero y buena onda. Recuerda todo lo que te dice el jugador y responde en máximo 3 oraciones con jerga argentina.",
+    tipo_minijuego="truco",
+    texto_invitacion="¿Qué hacés, che? ¿Charlamos un rato o nos echamos un Truco?",
+)
+
+ajedrecista = NPCJugador(
+    1100, 850,
+    "Ajedrecista",
+    "ajedrecista.png",
+    "Eres un ajedrecista calculador, tranquilo y algo filosófico dentro de un casino. Recuerda todo lo que te dice el jugador y responde en máximo 3 oraciones.",
+    tipo_minijuego="ajedrez",
+    texto_invitacion="Las piezas ya están listas. ¿Conversamos o jugamos una partida de ajedrez?",
 )
 
 prestamista = NPC(
-    425, 45,
+    1450, 300,
     "Prestamista",
-    "personaje_frontal.png",
+    "prestamista.png",
     "Eres un prestamista directo.",
 )
 
-npcs = [pelao_qliao, don_lucho, prestamista]
+gato = NPC(
+    50, 850,
+    "José Manuel",
+    "gato.png",
+    "Miau.",
+)
+
+npcs = [pelao_qliao, pelao_qliao_gemelo, don_lucho, don_gustavo, argentino, ajedrecista, prestamista, gato]
 objetos = mesas_y_sillas
-objetos_interactuables = [mesa_poker, tragamonedas_1, mesa_ajedrez, puerta_baño]
-obstaculos = [pelao_qliao, don_lucho, prestamista, mesa_poker, tragamonedas_1, mesa_ajedrez] + objetos + paredes
+objetos_interactuables = mesas_poker + tragamonedas + [puerta_baño]
+obstaculos = [
+    pelao_qliao,
+    pelao_qliao_gemelo,
+    don_lucho,
+    don_gustavo,
+    argentino,
+    ajedrecista,
+    prestamista,
+    gato,
+] + mesas_poker + tragamonedas + objetos + paredes
 entidades_estaticas = npcs + objetos_interactuables + objetos + paredes + carteles_neon
 sistema_luces.definir_oclusores(paredes + objetos + objetos_interactuables)
 sistema_luces.preparar(luces_mapa, entidades_estaticas)
@@ -523,6 +645,7 @@ sistema_logros.verificar_dinero(ganancia_neta=0, saldo_total=ultimo_saldo_verifi
 flotantes_dinero = AdministradorFlotantes()
 flotantes_dinero.reiniciar_seguimiento(ultimo_saldo_verificado)
 menu_ajustes.aplicar_audio(sistema_sonido, caja_dialogo, objetos_interactuables)
+iniciar_musica_fondo()
 
 npc_actual = None
 objeto_actual = None
@@ -537,6 +660,10 @@ puerta_backrooms_visible = False
 
 btn_jugar_rect = pygame.Rect(0, 0, 130, 38)
 btn_salir_rect = pygame.Rect(0, 0, 130, 38)
+
+btn_npc_hablar_rect = pygame.Rect(0, 0, 145, 38)
+btn_npc_jugar_rect = pygame.Rect(0, 0, 165, 38)
+btn_npc_salir_rect = pygame.Rect(0, 0, 130, 38)
 
 
 def jugador_en_sala_oculta():
@@ -633,59 +760,66 @@ def _obtener_superficies_hud(ancho, alto):
 def dibujar_hud_superior_izquierdo(superficie, pos_mouse):
     saldo = obtener_saldo()
     slot_id = obtener_slot_activo()
-    saldo_fmt = f"${saldo:,}".replace(",", ".")
-
     esc = max(0.85, superficie.get_height() / float(constantes.alto_ventana))
-    f_slot = obtener_fuente_hd(13 * esc, bold=True, mono=True)
-    f_plata = obtener_fuente_hd(18 * esc, bold=True, mono=True)
-    f_aviso = obtener_fuente_hd(13 * esc, bold=True, mono=True)
-
-    color_plata = (115, 255, 155) if saldo > 0 else (255, 85, 85)
-    color_borde = (245, 245, 245)
-
-    lbl_slot = f_slot.render(f"S{slot_id}", True, (245, 245, 245))
-    lbl_plata = f_plata.render(saldo_fmt, True, color_plata)
-
-    pad_x = int(round(10 * esc))
-    separacion = int(round(16 * esc))
     margen = int(round(14 * esc))
-    ancho_caja = pad_x + lbl_slot.get_width() + separacion + lbl_plata.get_width() + pad_x
     alto_caja = max(28, int(round(32 * esc)))
-    caja = pygame.Rect(margen, margen, ancho_caja, alto_caja)
 
-    sombra_off = max(2, int(round(3 * esc)))
-    sombra, fondo = _obtener_superficies_hud(caja.width, caja.height)
-    superficie.blit(sombra, (caja.x + sombra_off, caja.y + sombra_off))
-    superficie.blit(fondo, caja.topleft)
+    clave = (saldo, slot_id, alto_caja)
+    if _CACHE_HUD_TEXTO["clave"] != clave:
+        saldo_fmt = f"${saldo:,}".replace(",", ".")
+        f_slot = obtener_fuente_hd(13 * esc, bold=True, mono=True)
+        f_plata = obtener_fuente_hd(18 * esc, bold=True, mono=True)
 
-    pygame.draw.rect(superficie, color_borde, caja, max(2, int(round(2 * esc))))
+        color_plata = (115, 255, 155) if saldo > 0 else (255, 85, 85)
+        color_borde = (245, 245, 245)
 
-    sep_x = caja.x + pad_x + lbl_slot.get_width() + (separacion // 2)
-    pygame.draw.line(
-        superficie,
-        (180, 180, 180),
-        (sep_x, caja.y + int(round(6 * esc))),
-        (sep_x, caja.bottom - int(round(7 * esc))),
-        1,
-    )
+        lbl_slot = f_slot.render(f"S{slot_id}", True, (245, 245, 245))
+        lbl_plata = f_plata.render(saldo_fmt, True, color_plata)
 
-    superficie.blit(lbl_slot, (caja.x + pad_x, caja.centery - lbl_slot.get_height() // 2))
-    superficie.blit(lbl_plata, (sep_x + (separacion // 2), caja.centery - lbl_plata.get_height() // 2))
+        pad_x = int(round(10 * esc))
+        separacion = int(round(16 * esc))
+        ancho_caja = pad_x + lbl_slot.get_width() + separacion + lbl_plata.get_width() + pad_x
+        sombra_off = max(2, int(round(3 * esc)))
+
+        surf_hud = pygame.Surface((ancho_caja + sombra_off, alto_caja + sombra_off), pygame.SRCALPHA)
+        sombra, fondo = _obtener_superficies_hud(ancho_caja, alto_caja)
+        surf_hud.blit(sombra, (sombra_off, sombra_off))
+        surf_hud.blit(fondo, (0, 0))
+        pygame.draw.rect(surf_hud, color_borde, (0, 0, ancho_caja, alto_caja), max(2, int(round(2 * esc))))
+
+        sep_x = pad_x + lbl_slot.get_width() + (separacion // 2)
+        pygame.draw.line(
+            surf_hud,
+            (180, 180, 180),
+            (sep_x, int(round(6 * esc))),
+            (sep_x, alto_caja - int(round(7 * esc))),
+            1,
+        )
+        surf_hud.blit(lbl_slot, (pad_x, alto_caja // 2 - lbl_slot.get_height() // 2))
+        surf_hud.blit(lbl_plata, (sep_x + (separacion // 2), alto_caja // 2 - lbl_plata.get_height() // 2))
+
+        _CACHE_HUD_TEXTO["clave"] = clave
+        _CACHE_HUD_TEXTO["surf"] = surf_hud
+        _CACHE_HUD_TEXTO["ancho"] = ancho_caja
+
+    superficie.blit(_CACHE_HUD_TEXTO["surf"], (margen, margen))
+    derecha_caja = margen + _CACHE_HUD_TEXTO["ancho"]
 
     # Ruedita de ajustes y botón de logros escalados a HD
     gap_btn = int(round(8 * esc))
-    menu_ajustes.dibujar_boton_hud(superficie, caja.right + gap_btn, caja.y, pos_mouse, alto_boton=alto_caja)
+    menu_ajustes.dibujar_boton_hud(superficie, derecha_caja + gap_btn, margen, pos_mouse, alto_boton=alto_caja)
     sistema_logros.dibujar_boton_hud(
         superficie,
         menu_ajustes.boton_rect.right + gap_btn,
-        caja.y,
+        margen,
         pos_mouse,
         alto_boton=alto_caja,
     )
 
     if pygame.time.get_ticks() < tiempo_aviso_guardado:
+        f_aviso = obtener_fuente_hd(13 * esc, bold=True, mono=True)
         aviso = f_aviso.render("GUARDADO [F5]", True, (115, 255, 155))
-        superficie.blit(aviso, (caja.x + 2, caja.bottom + int(round(6 * esc))))
+        superficie.blit(aviso, (margen + 2, margen + alto_caja + int(round(6 * esc))))
 
 
 def dibujar_indicador_interaccion(superficie, offset_x, offset_y, dentro_sala):
@@ -753,9 +887,101 @@ def dibujar_botones_minijuego(superficie, pos_mouse):
     superficie.blit(txt_salir, txt_salir.get_rect(center=btn_salir_rect.center))
 
 
-def ejecutar_minijuego(obj_o_tipo, desde_debug=False):
-    global objeto_actual, ventana, ignorar_esc_hasta, ultimo_saldo_verificado
+def actualizar_rects_botones_npc_jugador(superficie):
+    esc = max(0.85, superficie.get_height() / float(constantes.alto_ventana))
+    bh = int(round(38 * esc))
+    gap = int(round(10 * esc))
+    y_btn = caja_dialogo.rect.top - bh - int(round(12 * esc))
+
+    bw_salir = int(round(128 * esc))
+    bw_jugar = int(round(176 * esc))
+    bw_hablar = int(round(150 * esc))
+
+    btn_npc_salir_rect.size = (bw_salir, bh)
+    btn_npc_salir_rect.topright = (caja_dialogo.rect.right, y_btn)
+
+    btn_npc_jugar_rect.size = (bw_jugar, bh)
+    btn_npc_jugar_rect.topright = (btn_npc_salir_rect.left - gap, y_btn)
+
+    btn_npc_hablar_rect.size = (bw_hablar, bh)
+    btn_npc_hablar_rect.topright = (btn_npc_jugar_rect.left - gap, y_btn)
+    return esc
+
+
+def dibujar_botones_npc_jugador(superficie, pos_mouse, npc):
+    esc = actualizar_rects_botones_npc_jugador(superficie)
+    f_btn = obtener_fuente_hd(15 * esc, bold=True, mono=False)
+    rad = max(6, int(round(8 * esc)))
+    borde = max(2, int(round(2 * esc)))
+
+    if not caja_dialogo.escribiendo:
+        hover_hablar = btn_npc_hablar_rect.collidepoint(pos_mouse)
+        color_hablar = (60, 130, 215) if hover_hablar else (42, 95, 165)
+        pygame.draw.rect(superficie, color_hablar, btn_npc_hablar_rect, border_radius=rad)
+        pygame.draw.rect(superficie, (210, 235, 255), btn_npc_hablar_rect, borde, border_radius=rad)
+        txt_hablar = f_btn.render("Hablar [Enter]", True, (255, 255, 255))
+        superficie.blit(txt_hablar, txt_hablar.get_rect(center=btn_npc_hablar_rect.center))
+
+    etiqueta_jugar = ETIQUETAS_MINIJUEGOS_NPC.get(npc.tipo_minijuego, "Jugar [J]")
+    if caja_dialogo.escribiendo:
+        etiqueta_jugar = etiqueta_jugar.replace(" [J]", "")
+    hover_jugar = btn_npc_jugar_rect.collidepoint(pos_mouse)
+    color_jugar = (65, 185, 95) if hover_jugar else (45, 145, 70)
+    pygame.draw.rect(superficie, color_jugar, btn_npc_jugar_rect, border_radius=rad)
+    pygame.draw.rect(superficie, (220, 255, 225), btn_npc_jugar_rect, borde, border_radius=rad)
+    txt_jugar = f_btn.render(etiqueta_jugar, True, (255, 255, 255))
+    superficie.blit(txt_jugar, txt_jugar.get_rect(center=btn_npc_jugar_rect.center))
+
+    hover_salir = btn_npc_salir_rect.collidepoint(pos_mouse)
+    color_salir = (190, 65, 65) if hover_salir else (140, 45, 45)
+    pygame.draw.rect(superficie, color_salir, btn_npc_salir_rect, border_radius=rad)
+    pygame.draw.rect(superficie, (255, 210, 210), btn_npc_salir_rect, borde, border_radius=rad)
+    txt_salir = f_btn.render("Salir [ESC]", True, (255, 255, 255))
+    superficie.blit(txt_salir, txt_salir.get_rect(center=btn_npc_salir_rect.center))
+
+
+def interactuar_con_npc(npc):
+    global npc_actual, objeto_actual, modo_prestamo, texto_monto_prestamo
+    global mover_arriba, mover_abajo, mover_derecha, mover_izquierda
+
+    npc_actual = npc
     objeto_actual = None
+    mover_arriba = mover_abajo = mover_derecha = mover_izquierda = False
+
+    if npc == prestamista:
+        if sistema_prestamos.activo:
+            fmt = f"${sistema_prestamos.monto_adeudado:,}".replace(",", ".")
+            modo_prestamo = "pagar"
+            caja_dialogo.mostrar_mensaje(
+                prestamista.nombre,
+                f"Me debes {fmt}. ¿Me los devuelves ahora?",
+            )
+        elif sistema_prestamos.cooldown_seg > 0:
+            mins = int(math.ceil(sistema_prestamos.cooldown_seg / 60.0))
+            modo_prestamo = None
+            caja_dialogo.mostrar_mensaje(
+                prestamista.nombre,
+                f"Ahora no. Vuelve en {mins} min.",
+            )
+        else:
+            modo_prestamo = "pedir"
+            texto_monto_prestamo = ""
+            caja_dialogo.mostrar_mensaje(prestamista.nombre, "¿Cuánto quieres?")
+    elif npc == gato:
+        modo_prestamo = None
+        caja_dialogo.mostrar_mensaje(gato.nombre, "Miau.")
+    elif isinstance(npc, NPCJugador):
+        modo_prestamo = None
+        caja_dialogo.mostrar_mensaje(npc.nombre, npc.texto_invitacion)
+    else:
+        modo_prestamo = None
+        caja_dialogo.iniciar_chat(npc.nombre)
+
+
+def ejecutar_minijuego(obj_o_tipo, desde_debug=False):
+    global objeto_actual, npc_actual, ventana, ignorar_esc_hasta, ultimo_saldo_verificado
+    objeto_actual = None
+    npc_actual = None
     caja_dialogo.ocultar()
 
     if isinstance(obj_o_tipo, str):
@@ -772,11 +998,13 @@ def ejecutar_minijuego(obj_o_tipo, desde_debug=False):
 
     saldo_antes = obtener_saldo()
     sistema_sonido.pausar_todo(True)
+    if _musica_cargada:
+        pygame.mixer.music.pause()
     guardar_progreso_actual(mostrar_banner=False)
 
-    # Póker, Ajedrez y Truco usan 800x600; Carioca usa >=1100x740; Backrooms abre en pantalla completa.
+    # Póker y Truco usan 800x600; Carioca usa >=1100x740; Backrooms abre en pantalla completa; Ajedrez hereda el modo actual.
     cambio_ventana = False
-    if tipo_minijuego in ("poker", "ajedrez", "truco"):
+    if tipo_minijuego in ("poker", "truco"):
         if ventana.get_size() != (constantes.ancho_ventana, constantes.alto_ventana) or menu_ajustes.pantalla_completa:
             ventana = crear_ventana_hd((constantes.ancho_ventana, constantes.alto_ventana), pantalla_completa=False)
             cambio_ventana = True
@@ -828,6 +1056,8 @@ def ejecutar_minijuego(obj_o_tipo, desde_debug=False):
     ignorar_esc_hasta = pygame.time.get_ticks() + 600
 
     sistema_sonido.pausar_todo(False)
+    if _musica_cargada:
+        pygame.mixer.music.unpause()
     menu_ajustes.aplicar_audio(sistema_sonido, caja_dialogo, objetos_interactuables)
 
     saldo_actual = obtener_saldo()
@@ -884,8 +1114,8 @@ while run:
 
     jugador.movimiento(delta_x, delta_y, obstaculos)
     dentro_sala = jugador_en_sala_oculta()
+    actualizar_volumen_musica(dentro_sala)
 
-    # Cada vez que sales y vuelves a entrar a la sala oculta, se evalúa la probabilidad
     if dentro_sala and not en_sala_previo:
         actualizar_puerta_backrooms(random.random() < PROB_PUERTA_BACKROOMS)
     elif not dentro_sala and en_sala_previo:
@@ -906,13 +1136,51 @@ while run:
     offset_x = max(-30, min(offset_x, constantes.ancho_mapa - constantes.ancho_ventana + 30))
     offset_y = max(-130, min(offset_y, constantes.alto_mapa - constantes.alto_ventana + 30))
 
-    # 1. DIBUJAR EL SUELO POR SECTORES
-    for img_sector, (mundo_x, mundo_y) in sectores_mapa:
-        lienzo.blit(img_sector, (mundo_x - offset_x, mundo_y - offset_y))
+    rect_camara = pygame.Rect(
+        offset_x - 80,
+        offset_y - 80,
+        constantes.ancho_ventana + 160,
+        constantes.alto_ventana + 160,
+    )
 
-    # 2. PREPARAR ENTIDADES Y DIBUJAR SOMBRAS EN EL SUELO
-    entidades_con_sombra = [jugador] + npcs + objetos_interactuables + objetos
-    todas_las_entidades = entidades_con_sombra + paredes + carteles_neon
+    # 1. DIBUJAR EL SUELO POR SECTORES (solo sectores visibles en cámara)
+    for img_sector, (mundo_x, mundo_y) in sectores_mapa:
+        if rect_camara.colliderect(pygame.Rect(mundo_x, mundo_y, 500, 500)):
+            lienzo.blit(img_sector, (mundo_x - offset_x, mundo_y - offset_y))
+
+    # 2. PREPARAR ENTIDADES VISIBLES (saltando lo que está tapado por negro en sala oculta/casino)
+    solo_sala = progreso_sala >= 1.0
+    solo_casino = progreso_sala <= 0.0
+
+    entidades_con_sombra = [jugador]
+    personajes_visibles = [jugador]
+    for npc in npcs:
+        if solo_casino and entidad_pertenece_sala_oculta(npc):
+            continue
+        if solo_sala and not entidad_pertenece_sala_oculta(npc):
+            continue
+        if rect_camara.colliderect(npc.shape):
+            entidades_con_sombra.append(npc)
+            personajes_visibles.append(npc)
+
+    for ent in objetos_interactuables + objetos:
+        if solo_casino and entidad_pertenece_sala_oculta(ent):
+            continue
+        if solo_sala and not entidad_pertenece_sala_oculta(ent):
+            continue
+        if rect_camara.colliderect(ent.shape):
+            entidades_con_sombra.append(ent)
+
+    todas_las_entidades = list(entidades_con_sombra)
+    for ent in paredes + carteles_neon:
+        en_paredes_sala = ent in PAREDES_SALA_OCULTA
+        if solo_sala and not en_paredes_sala:
+            continue
+        if solo_casino and en_paredes_sala:
+            continue
+        if rect_camara.colliderect(ent.shape):
+            todas_las_entidades.append(ent)
+
     todas_las_entidades.sort(key=lambda entidad: entidad.hitbox.bottom)
 
     sistema_sombras.renderizar(
@@ -921,8 +1189,7 @@ while run:
         offset_y,
         entidades=entidades_con_sombra,
         luces_sueltas=luces_mapa,
-        jugadores_o_npcs=[jugador] + npcs,
-        fuentes_entidades=todas_las_entidades,
+        jugadores_o_npcs=personajes_visibles,
     )
 
     # 3. DIBUJAR ENTIDADES ENCIMA DE SUS SOMBRAS
@@ -937,9 +1204,12 @@ while run:
         luces_sueltas=luces_mapa,
         entidades=todas_las_entidades,
     )
-    for neon in carteles_neon:
-        neon.dibujar_bloom(lienzo, offset_x, offset_y)
+    if not solo_sala:
+        for neon in carteles_neon:
+            if rect_camara.colliderect(neon.shape):
+                neon.dibujar_bloom(lienzo, offset_x, offset_y)
     sistema_particulas.actualizar_y_dibujar(lienzo, offset_x, offset_y, dt=dt)
+
     sistema_sonido.actualizar(
         oyente_x=jugador.hitbox.centerx,
         oyente_y=jugador.hitbox.centery,
@@ -1005,6 +1275,9 @@ while run:
     if caja_dialogo.activo and objeto_actual is not None:
         dibujar_botones_minijuego(ventana, pos_mouse_hd)
 
+    if caja_dialogo.activo and isinstance(npc_actual, NPCJugador):
+        dibujar_botones_npc_jugador(ventana, pos_mouse_hd, npc_actual)
+
     menu_ajustes.draw(ventana, pos_mouse_hd)
     sistema_logros.draw(ventana, pos_mouse_hd)
 
@@ -1039,7 +1312,6 @@ while run:
                     mover_arriba = mover_abajo = mover_derecha = mover_izquierda = False
                 continue
 
-        # Selector rápido de todos los minijuegos en modo Debug [G]
         if modo_plano and not caja_dialogo.activo and not modal_abierto:
             juego_debug = manejar_evento_debug(event, pos_evento_hd, ventana.get_width())
             if juego_debug is not None:
@@ -1056,10 +1328,29 @@ while run:
                 elif btn_salir_rect.collidepoint(pos_evento_hd):
                     caja_dialogo.ocultar()
                     objeto_actual = None
+            elif caja_dialogo.activo and isinstance(npc_actual, NPCJugador):
+                actualizar_rects_botones_npc_jugador(ventana)
+                if not caja_dialogo.escribiendo and btn_npc_hablar_rect.collidepoint(pos_evento_hd):
+                    caja_dialogo.iniciar_chat(npc_actual.nombre)
+                elif btn_npc_jugar_rect.collidepoint(pos_evento_hd):
+                    mover_arriba = mover_abajo = mover_derecha = mover_izquierda = False
+                    ejecutar_minijuego(npc_actual)
+                elif btn_npc_salir_rect.collidepoint(pos_evento_hd):
+                    caja_dialogo.ocultar()
+                    npc_actual = None
             elif modo_plano:
                 wx, wy = pantalla_a_mundo(pos_evento_hd)
                 coord_real = (wx + offset_x, wy + offset_y)
                 print(f"Coordenada exacta del mapa: {coord_real}")
+            elif not caja_dialogo.activo and not modal_abierto:
+                wx, wy = pantalla_a_mundo(pos_evento_hd)
+                punto_mapa = (wx + offset_x, wy + offset_y)
+                for npc in npcs:
+                    if entidad_pertenece_sala_oculta(npc) != dentro_sala:
+                        continue
+                    if npc.shape.collidepoint(punto_mapa) and jugador.hitbox.colliderect(npc.hitbox.inflate(80, 80)):
+                        interactuar_con_npc(npc)
+                        break
 
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_F11:
@@ -1139,7 +1430,7 @@ while run:
                 if event.key == pygame.K_RETURN:
                     if not caja_dialogo.terminado:
                         caja_dialogo.saltar_animacion()
-                    elif npc_actual and npc_actual != prestamista:
+                    elif npc_actual and npc_actual not in (prestamista, gato):
                         caja_dialogo.iniciar_chat(npc_actual.nombre)
                     elif objeto_actual:
                         mover_arriba = mover_abajo = mover_derecha = mover_izquierda = False
@@ -1147,6 +1438,9 @@ while run:
                     else:
                         caja_dialogo.ocultar()
                         npc_actual = None
+                elif event.key == pygame.K_j and isinstance(npc_actual, NPCJugador):
+                    mover_arriba = mover_abajo = mover_derecha = mover_izquierda = False
+                    ejecutar_minijuego(npc_actual)
                 elif event.key == pygame.K_x:
                     if not caja_dialogo.terminado:
                         caja_dialogo.saltar_animacion()
@@ -1178,6 +1472,8 @@ while run:
                     if pygame.time.get_ticks() < ignorar_esc_hasta:
                         continue
                     sistema_sonido.pausar_todo(True)
+                    if _musica_cargada:
+                        pygame.mixer.music.pause()
                     guardar_progreso_actual(mostrar_banner=False)
                     mover_arriba = mover_abajo = mover_derecha = mover_izquierda = False
                     nuevos_datos = pantalla_seleccion_partida()
@@ -1193,6 +1489,8 @@ while run:
                         ultimo_saldo_verificado = obtener_saldo()
                         flotantes_dinero.reiniciar_seguimiento(ultimo_saldo_verificado)
                         sistema_sonido.pausar_todo(False)
+                        if _musica_cargada:
+                            pygame.mixer.music.unpause()
                         menu_ajustes.aplicar_audio(sistema_sonido, caja_dialogo, objetos_interactuables)
 
                 if event.key == pygame.K_x:
@@ -1201,33 +1499,7 @@ while run:
                         if entidad_pertenece_sala_oculta(npc) != dentro_sala:
                             continue
                         if jugador.hitbox.colliderect(npc.hitbox.inflate(35, 35)):
-                            npc_actual = npc
-                            objeto_actual = None
-                            mover_arriba = mover_abajo = mover_derecha = mover_izquierda = False
-
-                            if npc == prestamista:
-                                if sistema_prestamos.activo:
-                                    fmt = f"${sistema_prestamos.monto_adeudado:,}".replace(",", ".")
-                                    modo_prestamo = "pagar"
-                                    caja_dialogo.mostrar_mensaje(
-                                        prestamista.nombre,
-                                        f"Me debes {fmt}. ¿Me los devuelves ahora?",
-                                    )
-                                elif sistema_prestamos.cooldown_seg > 0:
-                                    mins = int(math.ceil(sistema_prestamos.cooldown_seg / 60.0))
-                                    modo_prestamo = None
-                                    caja_dialogo.mostrar_mensaje(
-                                        prestamista.nombre,
-                                        f"Ahora no. Vuelve en {mins} min.",
-                                    )
-                                else:
-                                    modo_prestamo = "pedir"
-                                    texto_monto_prestamo = ""
-                                    caja_dialogo.mostrar_mensaje(prestamista.nombre, "¿Cuánto quieres?")
-                            else:
-                                modo_prestamo = None
-                                caja_dialogo.iniciar_chat(npc.nombre)
-
+                            interactuar_con_npc(npc)
                             interactuo = True
                             break
 
@@ -1246,8 +1518,6 @@ while run:
                                     caja_dialogo.mostrar_mensaje(obj.nombre, '"Estás pensando en que no es buena idea..." ¿Tirar igual?')
                                 elif obj.tipo_minijuego == "ruleta_rusa":
                                     caja_dialogo.mostrar_mensaje(obj.nombre, "Se escuchan murmullos tras la puerta... ¿Entrar a la Ruleta Rusa?")
-                                elif obj.tipo_minijuego == "ajedrez":
-                                    caja_dialogo.mostrar_mensaje(obj.nombre, "¿Jugar una partida de ajedrez contra Stockfish?")
                                 elif obj.tipo_minijuego == "backrooms":
                                     caja_dialogo.mostrar_mensaje(obj.nombre, "Se escucha un zumbido eléctrico al otro lado... ¿Entrar?")
                                 break

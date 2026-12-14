@@ -1,13 +1,13 @@
+import os
 import pygame
 import constantes
 from src.luces import HazVentana
-import os
 
 
 class Jugador():
     def __init__(self, x, y):
         ruta_base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        
+
         def cargar(nombre_archivo):
             ruta = os.path.join(ruta_base, "assets", nombre_archivo)
             img = pygame.image.load(ruta).convert_alpha()
@@ -26,31 +26,34 @@ class Jugador():
         izq_2      = cargar("personaje_izq_2.png")
 
         detras_quieto = cargar("personaje_detras.png")
+        detras_1      = cargar("personaje_detras_1.png")
+        detras_2      = cargar("personaje_detras_2.png")
 
         self.animaciones = {
             'abajo':     [frontal_quieto, frontal_1, frontal_quieto, frontal_2],
             'derecha':   [der_quieto, der_1, der_quieto, der_2],
             'izquierda': [izq_quieto, izq_1, izq_quieto, izq_2],
-            'arriba':    [detras_quieto]
+            'arriba':    [detras_quieto, detras_1, detras_quieto, detras_2],
         }
-        
+
         self.direccion_actual = 'abajo'
         self.frame_index = 0
+        self.en_movimiento = False
         self.image = self.animaciones[self.direccion_actual][self.frame_index]
-        
+
         self.shape = self.image.get_rect()
         self.shape.center = (x, y)
         self.hitbox = self.shape.inflate(-40, -40)
 
     def movimiento(self, delta_x, delta_y, obstaculos):
-        se_mueve = delta_x != 0 or delta_y != 0
-        
+        self.en_movimiento = delta_x != 0 or delta_y != 0
+
         if delta_x > 0: self.direccion_actual = 'derecha'
         elif delta_x < 0: self.direccion_actual = 'izquierda'
         elif delta_y > 0: self.direccion_actual = 'abajo'
         elif delta_y < 0: self.direccion_actual = 'arriba'
 
-        if se_mueve:
+        if self.en_movimiento:
             self.frame_index += 0.15
             if self.frame_index >= len(self.animaciones[self.direccion_actual]):
                 self.frame_index = 0
@@ -79,7 +82,12 @@ class Jugador():
         self.shape.center = self.hitbox.center
 
     def draw(self, interfaz, offset_x, offset_y):
-        pos_pantalla = (self.shape.x - offset_x, self.shape.y - offset_y)
+        rebote_paso = 0
+        if self.en_movimiento and self.direccion_actual in ('arriba', 'abajo'):
+            if int(self.frame_index) % 2 == 1:
+                rebote_paso = -2
+
+        pos_pantalla = (self.shape.x - offset_x, self.shape.y - offset_y + rebote_paso)
         interfaz.blit(self.image, pos_pantalla)
 
 
@@ -87,20 +95,30 @@ class NPC():
     def __init__(self, x, y, nombre, nombre_imagen, prompt_sistema=""):
         ruta_base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         ruta_img = os.path.join(ruta_base, "assets", nombre_imagen)
-        
+        if not os.path.exists(ruta_img):
+            ruta_img = os.path.join(ruta_base, "assets", "personaje_frontal.png")
+
         self.image = pygame.image.load(ruta_img).convert_alpha()
         self.image = pygame.transform.scale(self.image, (constantes.ancho_jugador, constantes.alto_jugador))
-        
+
         self.shape = self.image.get_rect()
         self.shape.center = (x, y)
         self.hitbox = self.shape.inflate(-40, -40)
         self.nombre = nombre
         self.prompt_sistema = prompt_sistema
-        self.chat = None  # Aquí se guarda la memoria de conversación de ESTE NPC
+        self.chat = None  # Memoria de conversación de este NPC
 
     def draw(self, interfaz, offset_x, offset_y):
         pos_pantalla = (self.shape.x - offset_x, self.shape.y - offset_y)
         interfaz.blit(self.image, pos_pantalla)
+
+
+class NPCJugador(NPC):
+    """NPC con el que se puede conversar por IA y también desafiar a un minijuego."""
+    def __init__(self, x, y, nombre, nombre_imagen, prompt_sistema="", tipo_minijuego=None, texto_invitacion=None):
+        super().__init__(x, y, nombre, nombre_imagen, prompt_sistema)
+        self.tipo_minijuego = tipo_minijuego
+        self.texto_invitacion = texto_invitacion or f"¿Quieres conversar o jugar una partida de {tipo_minijuego}?"
 
 
 class Objeto():
@@ -109,13 +127,13 @@ class Objeto():
         if not os.path.splitext(nombre_imagen)[1]:
             nombre_imagen += ".png"
         ruta_img = os.path.join(ruta_base, "assets", nombre_imagen)
-        
+
         self.image = pygame.image.load(ruta_img).convert_alpha()
         self.image = pygame.transform.scale(self.image, (ancho, alto))
-        
+
         self.shape = self.image.get_rect()
         self.shape.center = (x, y)
-        
+
         # Detecta los píxeles visibles reales (ignora el espacio transparente sobrante)
         bbox = self.image.get_bounding_rect()
         if bbox.width > 0 and bbox.height > 0:
@@ -126,7 +144,7 @@ class Objeto():
             alto_base = max(4, int(alto * escala_hitbox_y))
             self.hitbox = pygame.Rect(0, 0, max(4, ancho - 10), alto_base)
             self.hitbox.midbottom = self.shape.midbottom
-        
+
         self.nombre = nombre
         self.luz = None
         self.sonido = None
@@ -150,7 +168,8 @@ class ObjetoInteractuable(Objeto):
     def __init__(self, x, y, nombre, nombre_imagen, ancho, alto, tipo_minijuego=None):
         super().__init__(x, y, nombre, nombre_imagen, ancho, alto)
         self.tipo_minijuego = tipo_minijuego
-        
+
+
 class Pared():
     """Muro horizontal: escala por el alto y repite el patrón hacia el lado."""
     def __init__(self, x, y, ancho, alto, nombre_imagen="pared.png", alto_colision=None):
@@ -231,7 +250,8 @@ class ParedVertical():
 
     def draw(self, interfaz, offset_x, offset_y):
         interfaz.blit(self.image, (self.shape.x - offset_x, self.shape.y - offset_y))
-        
+
+
 class Ventana(Pared):
     def __init__(self, x, y, ancho, alto, nombre_imagen="ventana.png"):
         ruta_base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -257,7 +277,6 @@ class Ventana(Pared):
         self.sonido = None
 
     def agregar_haz_luz(self, ancho_ventana=None, largo_haz=295, apertura=54, direccion="abajo", color=(205, 220, 195), offset=(0, -78)):
-        from src.luces import HazVentana
         self.haz_luz = HazVentana(
             ancho_ventana=ancho_ventana if ancho_ventana is not None else int(self.shape.width * 0.78),
             largo_haz=largo_haz,
@@ -267,6 +286,8 @@ class Ventana(Pared):
             offset=offset,
         )
         return self
+
+
 class PuertaInteractuable(ObjetoInteractuable):
     """Puerta en la pared norte: conserva proporción del sprite y se dibuja delante del muro."""
     def __init__(self, x, y, alto, nombre, nombre_imagen, tipo_minijuego):
@@ -279,9 +300,7 @@ class PuertaInteractuable(ObjetoInteractuable):
             alto=alto,
             tipo_minijuego=tipo_minijuego,
         )
-        # Recalcula el ancho real según la proporción del sprite para que no se deforme
         bw, bh = self.image.get_size()
-        # Si ya venía recortado desde ObjetoInteractuable, ajustamos al alto pedido
         self.shape = pygame.Rect(x, y, bw, alto)
         # bottom en 2 para dibujarse siempre encima de la pared (bottom=0) y permitir interactuar de frente
         self.hitbox = pygame.Rect(x, y, bw, max(1, 2 - y))

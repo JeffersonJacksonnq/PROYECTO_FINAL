@@ -8,6 +8,7 @@ PASOS_LARGO = 12
 LARGO_MIN_FACTOR = 0.25
 LARGO_MAX_FACTOR = 1.30
 NIVELES_ALFA = 8
+MAX_LUCES_POR_PERSONAJE = 3
 
 
 class SistemaSombras:
@@ -82,9 +83,10 @@ class SistemaSombras:
                 if (w, h) in vistos_tam:
                     continue
                 vistos_tam.add((w, h))
-                for ai in range(0, PASOS_ANGULO, 2):
-                    for li in range(0, PASOS_LARGO, 2):
-                        for ni in range(2, NIVELES_ALFA + 1, 2):
+                # Precalienta el 100% de ángulos, largos y niveles para evitar tirones en RPi 4
+                for ai in range(PASOS_ANGULO):
+                    for li in range(PASOS_LARGO):
+                        for ni in range(1, NIVELES_ALFA + 1):
                             self._sprite(w, h, ai, li, ni)
 
     def _contacto(self, ancho, alto):
@@ -129,7 +131,6 @@ class SistemaSombras:
         bx = -minx
         by = -miny
 
-        # Penumbra exterior + núcleo interior suave (sin bordes duros ni cuadrados)
         for factor_radio, alfa_base in ((1.0, 42.0), (0.68, 52.0)):
             pasos = 6
             for s_idx in range(pasos):
@@ -188,19 +189,19 @@ class SistemaSombras:
             return (incl, vy * largo_s * 0.72, alpha)
         return (vx * largo_s, incl * 0.72, alpha)
 
-    def _dibujar(self, ventana, sx, sy, ancho, alto, dx, dy, alpha):
+    def _obtener_blit_proy(self, sx, sy, ancho, alto, dx, dy, alpha):
         largo = math.hypot(dx, dy)
         if largo < 2.0 or alpha < 10:
-            return
+            return None
         ai = int(round(math.atan2(dy, dx) / math.tau * PASOS_ANGULO)) % PASOS_ANGULO
         factor = largo / max(1.0, alto)
         t_largo = (factor - LARGO_MIN_FACTOR) / (LARGO_MAX_FACTOR - LARGO_MIN_FACTOR)
         li = int(round(max(0.0, min(1.0, t_largo)) * (PASOS_LARGO - 1)))
         ni = int(round(min(1.0, alpha / 130.0) * NIVELES_ALFA))
         if ni <= 0:
-            return
+            return None
         surf, ox, oy = self._sprite(int(ancho), int(alto), ai, li, ni)
-        ventana.blit(surf, (int(sx) + ox, int(sy) + oy))
+        return (surf, (int(sx) + ox, int(sy) + oy))
 
     def _proyectar(self, ventana, offset_x, offset_y, personajes):
         aw, ah = ventana.get_size()
@@ -231,40 +232,53 @@ class SistemaSombras:
             dy = self._py[:c, None] - self._fy[None, :]
             dist = np.hypot(dx, dy)
             u = np.clip(1.0 - dist / (self._fr * 1.35)[None, :], 0.0, 1.0)
-            # Smoothstep: cada luz se desvanece suavemente a 0 en su borde sin cortes bruscos
             pesos = (u * u * (3.0 - 2.0 * u)) * self._fon[None, :]
             denom = np.maximum(dist, 22.0)
 
+        lote_blits = []
         for k in range(c):
             ent = self._lista[k]
             px = float(self._px[k])
             py = float(self._py[k])
             h = float(self._ph[k])
+            w_hb = ent.hitbox.width
             sx = px - offset_x
             sy = py - offset_y
 
             if n:
-                activos = np.nonzero(pesos[k] > 0.08)[0]
+                fila_pesos = pesos[k]
+                activos = np.nonzero(fila_pesos > 0.08)[0]
+                if activos.size > MAX_LUCES_POR_PERSONAJE:
+                    top = np.argpartition(fila_pesos[activos], -MAX_LUCES_POR_PERSONAJE)[-MAX_LUCES_POR_PERSONAJE:]
+                    activos = activos[top]
                 for j in activos.tolist():
-                    w = float(pesos[k, j])
-                    alpha = int(130 * w)
+                    alpha = int(130 * float(fila_pesos[j]))
                     if alpha < 10:
                         continue
                     d = float(denom[k, j])
                     largo = h * (0.55 + (1.0 - float(u[k, j])) * 0.70)
                     sdx = float(dx[k, j]) / d * largo
                     sdy = float(dy[k, j]) / d * largo * 0.68
-                    self._dibujar(ventana, sx, sy, ent.hitbox.width, h, sdx, sdy, alpha)
+                    item = self._obtener_blit_proy(sx, sy, w_hb, h, sdx, sdy, alpha)
+                    if item is not None:
+                        lote_blits.append(item)
 
             for hx, hy, haz in self._haces:
                 res = self._evaluar_haz(px, py, h, hx, hy, haz)
                 if res is not None:
-                    self._dibujar(ventana, sx, sy, ent.hitbox.width, h, res[0], res[1], res[2])
+                    item = self._obtener_blit_proy(sx, sy, w_hb, h, res[0], res[1], res[2])
+                    if item is not None:
+                        lote_blits.append(item)
+
+        if lote_blits:
+            ventana.blits(lote_blits, doreturn=False)
 
     def renderizar(self, ventana, offset_x, offset_y, entidades, luces_sueltas=None, jugadores_o_npcs=None, fuentes_entidades=None):
         if not self._preparado:
             self.preparar(luces_sueltas, fuentes_entidades if fuentes_entidades is not None else entidades)
         aw, ah = ventana.get_size()
+        lote_contacto = []
+        contacto_fn = self._contacto
         for ent in entidades:
             hb = ent.hitbox
             sx = hb.centerx - offset_x
@@ -273,6 +287,8 @@ class SistemaSombras:
                 continue
             ancho_base = max(2, int(hb.width * 0.9))
             alto_base = max(10, int(hb.height * 0.32))
-            ventana.blit(self._contacto(ancho_base, alto_base), (sx - ancho_base // 2, sy - alto_base // 2))
+            lote_contacto.append((contacto_fn(ancho_base, alto_base), (sx - ancho_base // 2, sy - alto_base // 2)))
+        if lote_contacto:
+            ventana.blits(lote_contacto, doreturn=False)
         if jugadores_o_npcs:
             self._proyectar(ventana, offset_x, offset_y, jugadores_o_npcs)
