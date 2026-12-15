@@ -265,9 +265,9 @@ class MinijuegoCarioca:
         self.ronda_idx = 0
         self.pts_jugador = 0
         self.bots = [
-            JugadorBot(1, "Pelao"),
-            JugadorBot(2, "Don Lucho"),
-            JugadorBot(3, "Maverick"),
+            JugadorBot(1, "Pelao qliao"),
+            JugadorBot(2, "Pelao qliao (Gemelo)"),
+            JugadorBot(3, "José Manuel"),
         ]
         self.rects_mano = []
         self.rects_grupos_mesa = []
@@ -404,11 +404,12 @@ class MinijuegoCarioca:
         mejor_as_alto = False
         for as_alto in (False, True):
             vals = sorted([14 if (as_alto and c.valor == 1) else c.valor for c in normales])
-            if len(set(vals)) == len(vals):
-                rango = vals[-1] - vals[0] + 1
-                if rango - len(vals) <= len(jokers):
-                    mejor_as_alto = as_alto
-                    break
+            if len(set(vals)) != len(vals):
+                continue
+            rango = vals[-1] - vals[0] + 1
+            if rango - len(vals) <= len(jokers):
+                mejor_as_alto = as_alto
+                break
 
         mapa_vals = {
             (14 if (mejor_as_alto and c.valor == 1) else c.valor): c

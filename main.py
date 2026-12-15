@@ -469,6 +469,8 @@ coords_mesas = [
     (400, 300),
     (400, 200),
     (400, 100),
+    (1450,610),
+    (1100, 920)
 ]
 
 mesas_y_sillas = []
@@ -570,7 +572,7 @@ don_lucho = NPC(
 )
 don_gustavo = NPC(
     1300, 130,
-    "Don Lucho",
+    "Don Gustavo",
     "Don_Gustavo.png",
     "Eres don gustavo, una de comienzas todas las frases con, my name is gustavo, but you can call me sus, eres crupier de un casino, y te gusta agarrar pal webeo a la gente .",
 )
@@ -599,11 +601,13 @@ prestamista = NPC(
     "Eres un prestamista directo.",
 )
 
-gato = NPC(
+gato = NPCJugador(
     50, 850,
-    "José Manuel",
+    "José Manuel (Campeón de Carioca)",
     "gato.png",
     "Miau.",
+    tipo_minijuego="carioca",
+    texto_invitacion="Miau. (Tiene un mazo de Carioca entre las patas)",
 )
 
 npcs = [pelao_qliao, pelao_qliao_gemelo, don_lucho, don_gustavo, argentino, ajedrecista, prestamista, gato]
@@ -967,9 +971,6 @@ def interactuar_con_npc(npc):
             modo_prestamo = "pedir"
             texto_monto_prestamo = ""
             caja_dialogo.mostrar_mensaje(prestamista.nombre, "¿Cuánto quieres?")
-    elif npc == gato:
-        modo_prestamo = None
-        caja_dialogo.mostrar_mensaje(gato.nombre, "Miau.")
     elif isinstance(npc, NPCJugador):
         modo_prestamo = None
         caja_dialogo.mostrar_mensaje(npc.nombre, npc.texto_invitacion)
@@ -1331,7 +1332,10 @@ while run:
             elif caja_dialogo.activo and isinstance(npc_actual, NPCJugador):
                 actualizar_rects_botones_npc_jugador(ventana)
                 if not caja_dialogo.escribiendo and btn_npc_hablar_rect.collidepoint(pos_evento_hd):
-                    caja_dialogo.iniciar_chat(npc_actual.nombre)
+                    if npc_actual == gato:
+                        caja_dialogo.mostrar_mensaje(gato.nombre, "Miau.")
+                    else:
+                        caja_dialogo.iniciar_chat(npc_actual.nombre)
                 elif btn_npc_jugar_rect.collidepoint(pos_evento_hd):
                     mover_arriba = mover_abajo = mover_derecha = mover_izquierda = False
                     ejecutar_minijuego(npc_actual)
@@ -1430,7 +1434,9 @@ while run:
                 if event.key == pygame.K_RETURN:
                     if not caja_dialogo.terminado:
                         caja_dialogo.saltar_animacion()
-                    elif npc_actual and npc_actual not in (prestamista, gato):
+                    elif npc_actual == gato:
+                        caja_dialogo.mostrar_mensaje(gato.nombre, "Miau.")
+                    elif npc_actual and npc_actual != prestamista:
                         caja_dialogo.iniciar_chat(npc_actual.nombre)
                     elif objeto_actual:
                         mover_arriba = mover_abajo = mover_derecha = mover_izquierda = False
