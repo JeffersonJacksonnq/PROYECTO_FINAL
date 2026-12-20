@@ -9,7 +9,7 @@ from google import genai
 from google.genai import types
 
 # Pega aquí tu API Key (o úsala desde variable de entorno)
-API_KEY = os.getenv("GEMINI_API_KEY") or "AQ.Ab8RN6LjkqDSIbBTHP5Xk7uc97qeRikP63UjkAzNiobo976-ig"
+API_KEY = os.getenv("GEMINI_API_KEY") or "api_de_gemini" #no esta en el codigo por obvias razones
 client = genai.Client(api_key=API_KEY)
 
 MODELOS = ["gemini-3.5-flash", "gemini-3.8-flash"]
